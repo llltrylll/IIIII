@@ -72,6 +72,7 @@ impl PainterApp {
         let id_info = vertex_id::Info {
             has_colors: vertex_id::has_colors(&self.mesh),
             has_bake: self.engine.has_bake,
+            texture_set: self.sets.active,
             baked_source: self.sets.baked_id_sources.get(self.sets.active).copied().unwrap_or(self.baked_id_source),
             next_source: self.bake_settings.id_source,
         };
@@ -125,6 +126,7 @@ impl PainterApp {
         let id_info = vertex_id::Info {
             has_colors: vertex_id::has_colors(&self.mesh),
             has_bake: self.engine.has_bake,
+            texture_set: self.sets.active,
             baked_source: self.sets.baked_id_sources.get(self.sets.active).copied().unwrap_or(self.baked_id_source),
             next_source: self.bake_settings.id_source,
         };
@@ -356,7 +358,7 @@ impl PainterApp {
                     // Reuse the just-built palette on the next panel frame
                     // instead of scanning and sorting every corner twice.
                     self.vertex_id.palette = Some((Arc::downgrade(&self.mesh), palette));
-                    self.vertex_id.auto_baked = false;
+                    self.vertex_id.auto_bake_requested_sets.clear();
                     self.project_settings_serial = self.project_settings_serial.wrapping_add(1);
                     self.vertex_id.shown = None;
                     // Vertex colors are a mesh-wide attribute. Refresh every
@@ -368,6 +370,7 @@ impl PainterApp {
                         &self.sets.baked_id_sources,
                         &self.sets.id_source_preferences,
                     );
+                    self.vertex_id.auto_bake_requested_sets.extend(targets.iter().copied());
                     self.start_bake_id_only_for_sets(&targets, true, ctx);
                     self.status = format!(
                         "Read {found} vertex colors from the file. Refreshing ID maps on {} Texture Set(s).",
