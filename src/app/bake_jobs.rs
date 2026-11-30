@@ -478,6 +478,9 @@ impl PainterApp {
         if metadata_changed {
             self.project_settings_serial = self.project_settings_serial.wrapping_add(1);
         }
+        if id_source == IdSource::VertexColors {
+            self.vertex_id.mark_id_bake_complete(set);
+        }
         true
     }
 
