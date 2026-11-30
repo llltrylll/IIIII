@@ -636,6 +636,24 @@ mod tests {
     }
 
     #[test]
+    fn reimported_vertex_colors_keep_id_map_stale_until_successful_install() {
+        let mut state = VertexIdState::default();
+        state.mark_id_data_dirty(&[2, 4]);
+
+        assert!(state.dirty_id_sets.contains(&2));
+        assert!(state.should_auto_bake(4, true, true, IdSource::VertexColors));
+        assert!(!state.should_auto_bake(4, true, true, IdSource::VertexColors));
+
+        // A failed or pending bake must not make the old map look current.
+        assert!(state.dirty_id_sets.contains(&4));
+
+        state.mark_id_bake_complete(4);
+        assert!(!state.dirty_id_sets.contains(&4));
+        assert!(!state.should_auto_bake(4, true, true, IdSource::VertexColors));
+        assert!(state.dirty_id_sets.contains(&2), "Texture Set dirty state is independent");
+    }
+
+    #[test]
     fn mask_selects_inside_tolerance_only() {
         let ids = [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
         assert_eq!(match_value([1.0, 0.0, 0.0], &ids, 0.15), 1.0);
