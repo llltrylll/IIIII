@@ -358,6 +358,7 @@ impl PainterApp {
                     // Reuse the just-built palette on the next panel frame
                     // instead of scanning and sorting every corner twice.
                     self.vertex_id.palette = Some((Arc::downgrade(&self.mesh), palette));
+                    self.vertex_id.dirty_id_sets.clear();
                     self.vertex_id.auto_bake_requested_sets.clear();
                     self.project_settings_serial = self.project_settings_serial.wrapping_add(1);
                     self.vertex_id.shown = None;
@@ -370,7 +371,7 @@ impl PainterApp {
                         &self.sets.baked_id_sources,
                         &self.sets.id_source_preferences,
                     );
-                    self.vertex_id.auto_bake_requested_sets.extend(targets.iter().copied());
+                    self.vertex_id.mark_id_data_dirty(&targets);
                     self.start_bake_id_only_for_sets(&targets, true, ctx);
                     self.status = format!(
                         "Read {found} vertex colors from the file. Refreshing ID maps on {} Texture Set(s).",
