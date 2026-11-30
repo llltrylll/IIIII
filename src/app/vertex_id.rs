@@ -574,6 +574,46 @@ mod tests {
     }
 
     #[test]
+    fn automatic_vertex_id_rebake_is_tracked_per_texture_set() {
+        let mut state = VertexIdState::default();
+
+        assert!(state.should_auto_bake(4, true, false, IdSource::MeshParts));
+        assert!(!state.should_auto_bake(4, true, false, IdSource::MeshParts));
+        assert!(state.should_auto_bake(2, true, true, IdSource::Materials));
+
+        // The request guard is released only after that set reports a real
+        // Vertex Colors bake, allowing a later source change to trigger again.
+        assert!(!state.should_auto_bake(4, true, true, IdSource::VertexColors));
+        assert!(state.should_auto_bake(4, true, true, IdSource::MeshParts));
+
+        // A manual request marks the set too, so the panel won't queue a
+        // duplicate automatic rebake while the explicit one is running.
+        state.mark_auto_bake_requested(1);
+        assert!(!state.should_auto_bake(1, true, false, IdSource::MeshParts));
+    }
+
+    #[test]
+    fn changing_the_loaded_mesh_resets_per_set_auto_rebake_guards() {
+        use crate::mesh::Primitive;
+        use std::sync::Arc;
+
+        let mut first = Primitive::Plane.build();
+        first.tri_vertex_color = Some(vec![[[255, 0, 0]; 3]; first.triangle_count()]);
+        let mut second = Primitive::Plane.build();
+        second.tri_vertex_color = Some(vec![[[0, 255, 0]; 3]; second.triangle_count()]);
+        let first = Arc::new(first);
+        let second = Arc::new(second);
+
+        let mut state = VertexIdState::default();
+        state.palette_for(&first);
+        state.mark_auto_bake_requested(4);
+        assert!(!state.should_auto_bake(4, true, false, IdSource::MeshParts));
+
+        state.palette_for(&second);
+        assert!(state.should_auto_bake(4, true, false, IdSource::MeshParts));
+    }
+
+    #[test]
     fn mask_selects_inside_tolerance_only() {
         let ids = [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
         assert_eq!(match_value([1.0, 0.0, 0.0], &ids, 0.15), 1.0);
