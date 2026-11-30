@@ -2694,6 +2694,7 @@ impl PainterApp {
         self.vertex_id.shown = None;
         self.vertex_id.want_import = false;
         self.vertex_id.want_rebake = false;
+        self.vertex_id.dirty_id_sets.clear();
         self.vertex_id.auto_bake_requested_sets.clear();
         // A normal mesh import starts without any previously baked ID map.
         // Opening a project passes false and restores its separately saved source.
