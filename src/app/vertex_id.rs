@@ -187,8 +187,9 @@ pub struct VertexIdState {
     /// Asked for in the panel, done by the app.
     pub want_import: bool,
     pub want_rebake: bool,
-    /// The maps were already baked on their own once for this mesh (so it isn't repeated on every frame).
-    pub auto_baked: bool,
+    /// Texture Sets whose Vertex Color ID bake has already been requested.
+    /// Each Texture Set owns a separate ID map, so this state must be per set.
+    pub auto_bake_requested_sets: std::collections::HashSet<usize>,
 }
 
 impl VertexIdState {
@@ -200,9 +201,28 @@ impl VertexIdState {
         if !same_mesh {
             let p = mesh.tri_vertex_color.as_deref().map(palette).unwrap_or_default();
             self.palette = Some((std::sync::Arc::downgrade(mesh), p));
-            self.auto_baked = false;
+            self.auto_bake_requested_sets.clear();
         }
         &self.palette.as_ref().expect("just made").1
+    }
+
+    /// Requests one automatic Vertex Color ID rebake per Texture Set.
+    /// A set is released from the guard once its actual baked source is confirmed.
+    pub fn should_auto_bake(&mut self, set: usize, has_colors: bool, has_bake: bool, baked_source: IdSource) -> bool {
+        if !has_colors {
+            return false;
+        }
+        if has_bake && baked_source == IdSource::VertexColors {
+            self.auto_bake_requested_sets.remove(&set);
+            false
+        } else {
+            self.auto_bake_requested_sets.insert(set)
+        }
+    }
+
+    /// Prevents the automatic path from duplicating an explicitly requested bake.
+    pub fn mark_auto_bake_requested(&mut self, set: usize) {
+        self.auto_bake_requested_sets.insert(set);
     }
 }
 
@@ -211,6 +231,8 @@ impl VertexIdState {
 pub struct Info {
     pub has_colors: bool,
     pub has_bake: bool,
+    /// Active Texture Set; each set owns an independent ID map and bake state.
+    pub texture_set: usize,
     /// Source currently represented by the active Texture Set's ID map.
     pub baked_source: IdSource,
     /// Source selected for the next bake when the set has no baked maps yet.
@@ -344,14 +366,14 @@ pub fn panel(
         changed
     });
 
-    if !info.has_bake || info.baked_source != IdSource::VertexColors {
+    let needs_vertex_color_bake = !info.has_bake || info.baked_source != IdSource::VertexColors;
+    if vs.should_auto_bake(info.texture_set, info.has_colors, info.has_bake, info.baked_source) {
+        vs.want_rebake = true;
+    }
+    if needs_vertex_color_bake {
         // The mask can't read the selected labels until this Texture Set has
         // a baked ID map from vertex colors. An unopened/uncached map also
         // counts as missing, even when its last saved source was VertexColors.
-        if info.has_colors && !vs.auto_baked {
-            vs.auto_baked = true;
-            vs.want_rebake = true;
-        }
         ui.add_space(2.0);
         let message = if info.has_bake {
             "The baked ID map was made from mesh parts or materials, so the mask on the texture ignores these colors until it is baked from vertex colors."
@@ -364,6 +386,7 @@ pub fn panel(
                 .color(Color32::from_rgb(0xe8, 0x80, 0x5a)),
         );
         if ui.button(theme::with_icon(icons::EYEDROPPER, "Bake maps from vertex colors")).on_hover_text("Sets the ID source to Vertex colors and bakes the mesh maps again.").clicked() {
+            vs.mark_auto_bake_requested(info.texture_set);
             vs.want_rebake = true;
         }
     }
