@@ -187,6 +187,8 @@ pub struct VertexIdState {
     /// Asked for in the panel, done by the app.
     pub want_import: bool,
     pub want_rebake: bool,
+    /// Texture Sets whose current ID map no longer matches the imported vertex colors.
+    pub dirty_id_sets: std::collections::HashSet<usize>,
     /// Texture Sets whose Vertex Color ID bake has already been requested.
     /// Each Texture Set owns a separate ID map, so this state must be per set.
     pub auto_bake_requested_sets: std::collections::HashSet<usize>,
@@ -201,6 +203,7 @@ impl VertexIdState {
         if !same_mesh {
             let p = mesh.tri_vertex_color.as_deref().map(palette).unwrap_or_default();
             self.palette = Some((std::sync::Arc::downgrade(mesh), p));
+            self.dirty_id_sets.clear();
             self.auto_bake_requested_sets.clear();
         }
         &self.palette.as_ref().expect("just made").1
@@ -212,12 +215,27 @@ impl VertexIdState {
         if !has_colors {
             return false;
         }
-        if has_bake && baked_source == IdSource::VertexColors {
+        let map_is_current = has_bake
+            && baked_source == IdSource::VertexColors
+            && !self.dirty_id_sets.contains(&set);
+        if map_is_current {
             self.auto_bake_requested_sets.remove(&set);
             false
         } else {
             self.auto_bake_requested_sets.insert(set)
         }
+    }
+
+    /// Records that imported vertex colors changed and the set's ID map is stale.
+    pub fn mark_id_data_dirty(&mut self, sets: &[usize]) {
+        self.dirty_id_sets.extend(sets.iter().copied());
+        self.auto_bake_requested_sets.extend(sets.iter().copied());
+    }
+
+    /// Clears the stale flag only after a new Vertex Colors ID map was installed.
+    pub fn mark_id_bake_complete(&mut self, set: usize) {
+        self.dirty_id_sets.remove(&set);
+        self.auto_bake_requested_sets.remove(&set);
     }
 
     /// Prevents the automatic path from duplicating an explicitly requested bake.
@@ -366,7 +384,9 @@ pub fn panel(
         changed
     });
 
-    let needs_vertex_color_bake = !info.has_bake || info.baked_source != IdSource::VertexColors;
+    let needs_vertex_color_bake = !info.has_bake
+        || info.baked_source != IdSource::VertexColors
+        || vs.dirty_id_sets.contains(&info.texture_set);
     if vs.should_auto_bake(info.texture_set, info.has_colors, info.has_bake, info.baked_source) {
         vs.want_rebake = true;
     }
@@ -375,7 +395,9 @@ pub fn panel(
         // a baked ID map from vertex colors. An unopened/uncached map also
         // counts as missing, even when its last saved source was VertexColors.
         ui.add_space(2.0);
-        let message = if info.has_bake {
+        let message = if vs.dirty_id_sets.contains(&info.texture_set) {
+            "Vertex colors changed. This Texture Set's ID map is stale until the new bake finishes."
+        } else if info.has_bake {
             "The baked ID map was made from mesh parts or materials, so the mask on the texture ignores these colors until it is baked from vertex colors."
         } else {
             "This Texture Set has no baked mesh maps yet. Bake its ID map from the imported vertex colors to use this mask."
