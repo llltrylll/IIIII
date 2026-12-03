@@ -20,9 +20,9 @@ use std::time::Instant;
 use wgpu::TextureFormat as F;
 use wgpu::util::DeviceExt;
 
-/// Number of distinct vertex-color IDs exposed in the bake report. This
-/// matches the top palette entries shown in the Vertex ID panel.
-pub const MAX_VERTEX_COLOR_ID_REGIONS: usize = 48;
+/// Number of distinct vertex-color IDs exposed in the bake report and Vertex ID panel.
+/// 512 covers the current 442-part Airfox project while keeping the palette bounded.
+pub const MAX_VERTEX_COLOR_ID_REGIONS: usize = 512;
 
 /// Largest resolution the baker works at. Its working textures take about
 /// 240 bytes a texel (surface, low-poly and cage maps in 32-bit float, the
@@ -1194,7 +1194,7 @@ fn vertex_color_palette_impl(
 }
 
 /// High-cardinality fallback. RGB is packed into one u32, sorted in place and
-/// counted by runs; a bounded heap retains only the 48 most-used labels.
+/// counted by runs; a bounded heap retains only the most-used labels.
 fn vertex_color_palette_sorted(
     colors: &[[[u8; 3]; 3]],
     cancel: Option<&AtomicBool>,
@@ -3876,7 +3876,7 @@ mod vertex_color_id_source_tests {
 
     #[test]
     fn bake_id_regions_use_the_shared_high_cardinality_vertex_palette() {
-        let triangle_count = 150usize;
+        let triangle_count = MAX_VERTEX_COLOR_ID_REGIONS / 3 + 20;
         let colors: Vec<[[u8; 3]; 3]> = (0..triangle_count)
             .map(|triangle| {
                 std::array::from_fn(|corner| {
