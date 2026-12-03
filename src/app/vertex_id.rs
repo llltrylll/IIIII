@@ -499,14 +499,23 @@ mod tests {
 
     #[test]
     fn palette_is_capped_but_reports_every_color() {
-        let colors: Vec<[[u8; 3]; 3]> = (0..100u8).map(|i| [[i, 0, 0]; 3]).collect();
+        let total = PALETTE_MAX + 20;
+        let colors: Vec<[[u8; 3]; 3]> = (0..total).map(|i| {
+            let value = i as u32;
+            let rgb = [(value >> 16) as u8, (value >> 8) as u8, value as u8];
+            [rgb; 3]
+        }).collect();
         let p = palette(&colors);
-        assert_eq!(p.distinct, 100);
+        assert_eq!(p.distinct, total);
         assert_eq!(p.entries.len(), PALETTE_MAX);
-        let selected: Vec<u8> = p.entries.iter().map(|entry| entry.rgb[0]).collect();
+        let selected: Vec<[u8; 3]> = p.entries.iter().map(|entry| entry.rgb).collect();
+        let expected: Vec<[u8; 3]> = (0..PALETTE_MAX).map(|index| {
+            let value = index as u32;
+            [(value >> 16) as u8, (value >> 8) as u8, value as u8]
+        }).collect();
         assert_eq!(
             selected,
-            (0..PALETTE_MAX).map(|index| index as u8).collect::<Vec<_>>(),
+            expected,
             "equal-frequency palette ties must choose the lowest RGB values deterministically",
         );
     }

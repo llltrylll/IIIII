@@ -3993,9 +3993,8 @@ mod vertex_color_id_source_tests {
         let triangles = mesh.triangle_count();
         let colors = (0..triangles).map(|triangle| {
             std::array::from_fn(|corner| {
-                let index = (triangle * 3 + corner) % 60;
-                let red = index as u8;
-                [red, 255 - red, red.wrapping_mul(7)]
+                let index = ((triangle * 3 + corner) % (MAX_VERTEX_COLOR_ID_REGIONS + 20)) as u32;
+                [(index >> 16) as u8, (index >> 8) as u8, index as u8]
             })
         }).collect::<Vec<_>>();
         mesh.tri_vertex_color = Some(colors);
@@ -4003,7 +4002,8 @@ mod vertex_color_id_source_tests {
 
         let prepared = prepare(&mesh, &settings, 0).expect("vertex-color palette");
 
-        assert_eq!(prepared.id_regions.len(), MAX_VERTEX_COLOR_ID_REGIONS);
+        assert_eq!(prepared.id_regions.len(), MAX_VERTEX_COLOR_ID_REGIONS,
+            "the bake must keep the top 512 labels when the mesh contains more");
         assert!(prepared.ids.len() <= MAX_VERTEX_COLOR_ID_REGIONS);
         let mut ordered: Vec<_> = mesh.tri_vertex_color.as_ref().unwrap().iter()
             .flat_map(|corners| corners.iter().copied())
