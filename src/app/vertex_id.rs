@@ -641,11 +641,13 @@ mod tests {
         state.mark_id_data_dirty(&[2, 4]);
 
         assert!(state.dirty_id_sets.contains(&2));
-        assert!(state.should_auto_bake(4, true, true, IdSource::VertexColors));
+        assert!(!state.should_auto_bake(4, true, true, IdSource::VertexColors));
         assert!(!state.should_auto_bake(4, true, true, IdSource::VertexColors));
 
-        // A failed or pending bake must not make the old map look current.
+        // The import already queued this set: don't duplicate the request,
+        // but keep the old map marked stale until installation succeeds.
         assert!(state.dirty_id_sets.contains(&4));
+        assert!(state.auto_bake_requested_sets.contains(&4));
 
         state.mark_id_bake_complete(4);
         assert!(!state.dirty_id_sets.contains(&4));
