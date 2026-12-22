@@ -1,6 +1,7 @@
 //! Small wgpu helpers shared by the engine and the viewport renderer.
 
 use eframe::wgpu;
+use std::future::Future;
 
 /// A texture and its views. Clones share the GPU texture.
 #[derive(Clone)]
@@ -21,6 +22,20 @@ pub const LAYER_USAGE: wgpu::TextureUsages = wgpu::TextureUsages::RENDER_ATTACHM
     .union(wgpu::TextureUsages::COPY_DST);
 
 impl Tex {
+    /// Allocates a texture and captures a refused GPU allocation as an error.
+    ///
+    /// wgpu can return an invalid texture handle after an allocation failure;
+    /// creating its view inside the error scope turns that failure into a Result.
+    pub fn try_new(
+        device: &wgpu::Device,
+        label: &str,
+        width: u32,
+        height: u32,
+        format: wgpu::TextureFormat,
+        usage: wgpu::TextureUsages,
+    ) -> Result<Tex, String> {
+        capture(device, || Self::new_ms(device, label, width, height, format, usage, 1))
+    }
     pub fn new(
         device: &wgpu::Device,
         label: &str,
@@ -86,6 +101,44 @@ impl Tex {
     pub fn srgb(&self) -> &wgpu::TextureView {
         self.srgb_view.as_ref().unwrap_or(&self.view)
     }
+}
+
+/// Runs GPU resource creation inside error scopes and returns validation,
+/// internal and out-of-memory errors instead of allowing wgpu to panic.
+pub fn capture<T>(device: &wgpu::Device, f: impl FnOnce() -> T) -> Result<T, String> {
+    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+    let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    let value = f();
+    let mut parts = Vec::new();
+    for err in [pop_scope(oom.pop()), pop_scope(internal.pop())].into_iter().flatten() {
+        parts.push(err.to_string());
+    }
+    if parts.is_empty() {
+        let _ = pop_scope(validation.pop());
+        Ok(value)
+    } else {
+        // Drop the failed resource while validation is still captured.
+        drop(value);
+        if let Some(err) = pop_scope(validation.pop()) {
+            parts.push(err.to_string());
+        }
+        Err(parts.join("; "))
+    }
+}
+
+fn pop_scope(scope: impl Future<Output = Option<wgpu::Error>>) -> Option<wgpu::Error> {
+    let mut pop = std::pin::pin!(scope);
+    match pop.as_mut().poll(&mut std::task::Context::from_waker(std::task::Waker::noop())) {
+        std::task::Poll::Ready(err) => err,
+        std::task::Poll::Pending => None,
+    }
+}
+
+/// True for wgpu errors that indicate a resource allocation was refused.
+pub fn allocation_failed(message: &str) -> bool {
+    let d = message.to_ascii_lowercase();
+    d.contains("out of memory") || d.contains("is invalid")
 }
 
 pub fn bytes_per_texel(format: wgpu::TextureFormat) -> u32 {
