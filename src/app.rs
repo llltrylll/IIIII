@@ -2281,6 +2281,12 @@ impl PainterApp {
             if i.key_pressed(Key::Num4) || i.key_pressed(Key::L) {
                 self.tool = Tool::Path;
             }
+            if i.key_pressed(Key::Num5) {
+                self.tool = Tool::Clone;
+            }
+            if i.key_pressed(Key::Num6) {
+                self.tool = Tool::Smear;
+            }
             if i.key_pressed(Key::W) {
                 self.view.show_wire_3d = !self.view.show_wire_3d;
             }
