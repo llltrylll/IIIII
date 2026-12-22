@@ -687,9 +687,12 @@ impl PainterApp {
         let set_count = mesh.sets.len();
 
         // Switch mesh first, then each set's size: layers are created at it.
-        self.bake_settings = bs;
+        let previous_bake_settings = std::mem::replace(&mut self.bake_settings, bs);
         let sizes: Vec<u32> = set_values.iter().map(|sv| sv["resolution"].as_u64().unwrap_or(2048) as u32).collect();
-        self.load_mesh_sized(mesh, ctx, &sizes)?;
+        if let Err(e) = self.load_mesh_sized(mesh, ctx, &sizes) {
+            self.bake_settings = previous_bake_settings;
+            return Err(e);
+        }
         self.graphs.clear(&self.rs);
         for gv in manifest["graphs"].as_array().into_iter().flatten() {
             let Some(id) = gv["id"].as_u64() else { continue };
