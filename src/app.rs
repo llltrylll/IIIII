@@ -1753,7 +1753,7 @@ impl PainterApp {
         self.bake_job = None;
         self.bake_res_override = None;
         self.end_preview(false);
-        let new_gpu_mesh = GpuMesh::new(&self.rs.device, &mesh);
+        let new_gpu_mesh = gpu::capture(&self.rs.device, || GpuMesh::new(&self.rs.device, &mesh))?;
         let old_mesh = self.mesh.clone();
         let old_gpu_mesh = std::mem::replace(&mut self.gpu_mesh, new_gpu_mesh);
         self.mesh = Arc::new(mesh);
