@@ -1077,16 +1077,31 @@ fn accum_set(device: &wgpu::Device, res: u32, label: &str) -> [Tex; ACCUM] {
     ACCUM_FORMATS.map(|f| Tex::new(device, label, res, res, f, LAYER_USAGE))
 }
 
+fn try_accum_set(device: &wgpu::Device, res: u32, label: &str) -> Result<[Tex; ACCUM], String> {
+    Ok([
+        Tex::try_new(device, label, res, res, ACCUM_FORMATS[0], LAYER_USAGE)?,
+        Tex::try_new(device, label, res, res, ACCUM_FORMATS[1], LAYER_USAGE)?,
+        Tex::try_new(device, label, res, res, ACCUM_FORMATS[2], LAYER_USAGE)?,
+        Tex::try_new(device, label, res, res, ACCUM_FORMATS[3], LAYER_USAGE)?,
+    ])
+}
+
 impl Engine {
     /// A document of one texture set covering the whole mesh.
     pub fn new(rs: &egui_wgpu::RenderState, mesh: &GpuMesh, bounds: (Vec3, Vec3), res: u32) -> Engine {
         let p = Arc::new(Self::create_pipelines(&rs.device));
         Self::with_pipelines(rs, p, mesh, 0..mesh.index_count, bounds, res)
+            .expect("not enough GPU memory to create a texture set")
     }
 
     /// Another texture set of the same document: `tris` is its range in the
     /// mesh's index buffer. Shares this engine's pipelines.
     pub fn sibling(&self, mesh: &GpuMesh, tris: std::ops::Range<u32>, res: u32) -> Engine {
+        self.try_sibling(mesh, tris, res).expect("not enough GPU memory to create a texture set")
+    }
+
+    /// Fallible sibling creation for document loading and texture-set rebuilds.
+    pub fn try_sibling(&self, mesh: &GpuMesh, tris: std::ops::Range<u32>, res: u32) -> Result<Engine, String> {
         Self::with_pipelines(&self.rs, self.p.clone(), mesh, tris, self.bounds, res)
     }
 
@@ -1097,7 +1112,7 @@ impl Engine {
         tris: std::ops::Range<u32>,
         bounds: (Vec3, Vec3),
         res: u32,
-    ) -> Engine {
+    ) -> Result<Engine, String> {
         let device = rs.device.clone();
         let queue = rs.queue.clone();
         let sampler = gpu::linear_sampler(&device, wgpu::AddressMode::ClampToEdge);
@@ -1122,12 +1137,12 @@ impl Engine {
 
         let mut engine = Engine {
             rs: rs.clone(),
-            pos: Tex::new(&device, "position map", res, res, POS_FORMAT, LAYER_USAGE),
-            nrm: Tex::new(&device, "normal map", res, res, NRM_FORMAT, LAYER_USAGE),
-            tan: Tex::new(&device, "tangent map", res, res, TAN_FORMAT, LAYER_USAGE),
-            accum: [accum_set(&device, res, "accum A"), accum_set(&device, res, "accum B")],
+            pos: Tex::try_new(&device, "position map", res, res, POS_FORMAT, LAYER_USAGE)?,
+            nrm: Tex::try_new(&device, "normal map", res, res, NRM_FORMAT, LAYER_USAGE)?,
+            tan: Tex::try_new(&device, "tangent map", res, res, TAN_FORMAT, LAYER_USAGE)?,
+            accum: [try_accum_set(&device, res, "accum A")?, try_accum_set(&device, res, "accum B")?],
             final_idx: 0,
-            stroke: Tex::new(&device, "stroke mask", res, res, STROKE_FORMAT, LAYER_USAGE),
+            stroke: Tex::try_new(&device, "stroke mask", res, res, STROKE_FORMAT, LAYER_USAGE)?,
             snap: Default::default(),
             snap_mask: None,
             maps,
@@ -1194,7 +1209,7 @@ impl Engine {
         };
         engine.bake_uv(mesh);
         engine.committed = engine.doc_props();
-        engine
+        Ok(engine)
     }
 
     fn create_pipelines(device: &wgpu::Device) -> Pipelines {
@@ -1732,22 +1747,44 @@ impl Engine {
 
     /// Adopts freshly baked maps. Painted fixes and levels are kept, so artists
     /// can re-bake with new settings without losing their corrections.
-    pub fn set_maps(&mut self, baked: BakedMaps, report: Arc<BakeReport>) {
-        // Bakes stop at `bake::MAX_BAKE_RES`; bigger texture sets get them upscaled.
+    ///
+    /// Returns true when the maps match the texture-set resolution. If the
+    /// larger copies do not fit, the smaller successful bake is kept.
+    pub fn set_maps(&mut self, baked: BakedMaps, report: Arc<BakeReport>) -> bool {
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let BakedMaps { maps, custom } = baked;
         let (maps, custom) = if maps[0].width < self.res {
-            let up = maps.each_ref().map(|m| self.resample(&mut encoder, m, self.res));
-            let custom = custom.iter().map(|m| self.resample(&mut encoder, m, self.res)).collect();
-            (up, custom)
+            let attempt: Result<([Tex; MAP_TEXTURES], Vec<Tex>), String> = (|| {
+                let up = [
+                    self.try_resample(&mut encoder, &maps[0], self.res)?,
+                    self.try_resample(&mut encoder, &maps[1], self.res)?,
+                    self.try_resample(&mut encoder, &maps[2], self.res)?,
+                    self.try_resample(&mut encoder, &maps[3], self.res)?,
+                    self.try_resample(&mut encoder, &maps[4], self.res)?,
+                ];
+                let mut custom_up = Vec::with_capacity(custom.len());
+                for m in &custom {
+                    custom_up.push(self.try_resample(&mut encoder, m, self.res)?);
+                }
+                Ok((up, custom_up))
+            })();
+            match attempt {
+                Ok(upscaled) => upscaled,
+                Err(_) => {
+                    drop(encoder);
+                    encoder = self.device.create_command_encoder(&Default::default());
+                    (maps, custom)
+                }
+            }
         } else {
             (maps, custom)
         };
+        let at_set_size = maps[0].width == self.res;
         self.custom = custom;
         self.custom_ids = report.custom.clone();
         self.build_custom_array(&mut encoder);
         self.queue.submit([encoder.finish()]);
-        if maps[0].width != self.res {
+        if !at_set_size {
             self.map_fix = Default::default();
         }
         self.edge_max = report.edge_max_distance;
@@ -1756,6 +1793,7 @@ impl Engine {
         self.has_bake = true;
         self.maps_dirty = true;
         self.mark_dirty();
+        at_set_size
     }
 
     /// Fills a fill layer's image slots from a material graph's outputs
@@ -3781,6 +3819,25 @@ impl Engine {
         pass.draw(0..3, 0..1);
     }
 
+    /// Resamples into a newly allocated texture, reporting a refused GPU allocation.
+    fn try_resample(&self, encoder: &mut wgpu::CommandEncoder, src: &Tex, res: u32) -> Result<Tex, String> {
+        let dst = Tex::try_new(&self.device, "resampled", res, res, src.format, LAYER_USAGE)?;
+        let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &self.p.resample_bgl,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&src.view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+            ],
+        });
+        let mut pass = gpu::pass(encoder, "resample", &[gpu::color_attachment(&dst.view, wgpu::LoadOp::Load)]);
+        pass.set_pipeline(&self.p.resample[&src.format]);
+        pass.set_bind_group(0, &bg, &[]);
+        pass.draw(0..3, 0..1);
+        drop(pass);
+        Ok(dst)
+    }
+
     fn resample(&self, encoder: &mut wgpu::CommandEncoder, src: &Tex, res: u32) -> Tex {
         let dst = Tex::new(&self.device, "resampled", res, res, src.format, LAYER_USAGE);
         let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -3799,34 +3856,67 @@ impl Engine {
         dst
     }
 
-    /// Changes the texture set resolution, resampling every painted texture.
-    pub fn set_resolution(&mut self, res: u32, mesh: &GpuMesh, undo: &mut UndoStack) {
+    /// Changes the texture set resolution without replacing the document on allocation failure.
+    pub fn set_resolution(&mut self, res: u32, mesh: &GpuMesh, undo: &mut UndoStack) -> Result<(), String> {
         if res == self.res || self.active.is_some() {
-            return;
+            return Ok(());
         }
+
+        // Allocate the fixed working set first. Until all resamples succeed,
+        // the live document still owns every old texture.
+        let pos = Tex::try_new(&self.device, "position map", res, res, POS_FORMAT, LAYER_USAGE)?;
+        let nrm = Tex::try_new(&self.device, "normal map", res, res, NRM_FORMAT, LAYER_USAGE)?;
+        let tan = Tex::try_new(&self.device, "tangent map", res, res, TAN_FORMAT, LAYER_USAGE)?;
+        let accum = [try_accum_set(&self.device, res, "accum A")?, try_accum_set(&self.device, res, "accum B")?];
+        let stroke = Tex::try_new(&self.device, "stroke mask", res, res, STROKE_FORMAT, LAYER_USAGE)?;
+
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let mut new_layers = Vec::with_capacity(self.layers.len());
         for layer in &self.layers {
             let content = match &layer.content {
-                Content::Paint(ch) => Some(std::array::from_fn(|i| ch[i].as_ref().map(|t| self.resample(&mut encoder, t, res)))),
+                Content::Paint(ch) => {
+                    let mut next: [Option<Tex>; CHANNELS] = std::array::from_fn(|_| None);
+                    for (i, tex) in ch.iter().enumerate() {
+                        if let Some(tex) = tex {
+                            next[i] = Some(self.try_resample(&mut encoder, tex, res)?);
+                        }
+                    }
+                    Some(next)
+                }
                 Content::Fill(_) | Content::Folder(_) => None,
             };
-            let mask = layer.mask.as_ref().and_then(|m| m.paint.as_ref()).map(|t| self.resample(&mut encoder, t, res));
+            let mask = match layer.mask.as_ref().and_then(|m| m.paint.as_ref()) {
+                Some(t) => Some(self.try_resample(&mut encoder, t, res)?),
+                None => None,
+            };
             new_layers.push((content, mask));
         }
-        if self.has_bake {
-            let maps = std::array::from_fn(|t| self.resample(&mut encoder, &self.maps[t], res));
-            self.maps = maps;
-            self.custom = self.custom.iter().map(|t| self.resample(&mut encoder, t, res)).collect();
-            self.build_custom_array(&mut encoder);
+        let baked_maps = if self.has_bake {
+            let mut next = Vec::with_capacity(self.maps.len());
+            for m in &self.maps {
+                next.push(self.try_resample(&mut encoder, m, res)?);
+            }
+            Some(next)
+        } else {
+            None
+        };
+        let baked_custom = if self.has_bake {
+            let mut next = Vec::with_capacity(self.custom.len());
+            for t in &self.custom {
+                next.push(self.try_resample(&mut encoder, t, res)?);
+            }
+            Some(next)
+        } else {
+            None
+        };
+        let mut fixes = Vec::with_capacity(self.map_fix.len());
+        for fix in &self.map_fix {
+            fixes.push(match fix {
+                Some(t) => Some(self.try_resample(&mut encoder, t, res)?),
+                None => None,
+            });
         }
-        let fixes: Vec<Option<Tex>> =
-            self.map_fix.iter().map(|f| f.as_ref().map(|t| self.resample(&mut encoder, t, res))).collect();
-        for (dst, f) in self.map_fix.iter_mut().zip(fixes) {
-            *dst = f;
-        }
-        self.resolved = Default::default();
-        self.maps_dirty = true;
+
         self.queue.submit([encoder.finish()]);
         for (layer, (content, mask)) in self.layers.iter_mut().zip(new_layers) {
             if let Some(ch) = content {
@@ -3846,17 +3936,32 @@ impl Engine {
                 }
             }
         }
+        if let Some(next) = baked_maps {
+            self.maps = next.try_into().map_err(|_| "baked map count changed unexpectedly")?;
+        }
+        if let Some(next) = baked_custom {
+            self.custom = next;
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            self.build_custom_array(&mut encoder);
+            self.queue.submit([encoder.finish()]);
+        }
+        for (dst, fix) in self.map_fix.iter_mut().zip(fixes) {
+            *dst = fix;
+        }
+        self.resolved = Default::default();
+        self.maps_dirty = true;
         self.res = res;
         self.uv_version += 1;
-        self.pos = Tex::new(&self.device, "position map", res, res, POS_FORMAT, LAYER_USAGE);
-        self.nrm = Tex::new(&self.device, "normal map", res, res, NRM_FORMAT, LAYER_USAGE);
-        self.tan = Tex::new(&self.device, "tangent map", res, res, TAN_FORMAT, LAYER_USAGE);
-        self.accum = [accum_set(&self.device, res, "accum A"), accum_set(&self.device, res, "accum B")];
-        self.stroke = Tex::new(&self.device, "stroke mask", res, res, STROKE_FORMAT, LAYER_USAGE);
+        self.pos = pos;
+        self.nrm = nrm;
+        self.tan = tan;
+        self.accum = accum;
+        self.stroke = stroke;
         self.snap = Default::default();
         self.snap_mask = None;
         undo.clear();
         self.bake_uv(mesh);
+        Ok(())
     }
 
     // ------------------------------------------------------------------ stats
