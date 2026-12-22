@@ -35,6 +35,8 @@ mod graph_ui;
 mod shader_ui;
 mod library_ui;
 mod path_tool;
+mod clone_tool;
+mod stencil;
 mod bake_live;
 mod spp_open;
 mod preview_shader;
@@ -67,6 +69,10 @@ enum Tool {
     PolyFill,
     /// Lays the brush along an editable path (stitches, seams, panel lines).
     Path,
+    /// Copies painted pixels from another point on the texture.
+    Clone,
+    /// Drags the layer's existing paint along the stroke.
+    Smear,
 }
 
 /// Bake cage preview (see `crate::cage`): probe results and what's drawn.
@@ -485,6 +491,8 @@ pub struct PainterApp {
     library: library_ui::LibraryUi,
     user_smarts: Vec<smart_io::UserSmart>,
     path: path_tool::PathTool,
+    clone: clone_tool::CloneState,
+    stencil: stencil::StencilState,
     bake_preview: bake_live::LivePreview,
     custom_ui: bake_live::CustomUi,
     spp: spp_open::SppOpen,
@@ -963,6 +971,19 @@ fn slider(ui: &mut egui::Ui, label: &str, v: &mut f32, range: std::ops::RangeInc
     labeled(ui, label, |ui| ui.add(egui::Slider::new(v, range).max_decimals(2)).changed())
 }
 
+/// Brush stamp distance as a percentage of brush diameter; shared by all spacing controls.
+pub(crate) fn spacing_slider(ui: &mut egui::Ui, spacing: &mut f32) -> bool {
+    let mut percent = *spacing * 100.0;
+    let changed = ui
+        .add(egui::Slider::new(&mut percent, 2.0..=500.0).logarithmic(true).max_decimals(0).suffix("%"))
+        .on_hover_text("Distance between brush stamps, as a percentage of brush diameter")
+        .changed();
+    if changed {
+        *spacing = percent / 100.0;
+    }
+    changed
+}
+
 fn color_edit(ui: &mut egui::Ui, c: &mut [f32; 3]) -> bool {
     let mut rgb = c.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
     let changed = ui.color_edit_button_srgb(&mut rgb).changed();
@@ -1428,6 +1449,8 @@ impl PainterApp {
             library: Default::default(),
             user_smarts: smart_io::list(&cc.egui_ctx),
             path: Default::default(),
+            clone: Default::default(),
+            stencil: Default::default(),
             bake_preview: Default::default(),
             custom_ui: Default::default(),
             spp: Default::default(),
@@ -2574,7 +2597,7 @@ impl PainterApp {
                     })
                     .response
                     .on_hover_text("What the views show (M: material, C: next channel)");
-                if self.target == StrokeTarget::Content && self.tool != Tool::Eraser && self.tool != Tool::Picker {
+                if self.target == StrokeTarget::Content && !matches!(self.tool, Tool::Eraser | Tool::Picker | Tool::Clone | Tool::Smear) {
                     ui.label(egui::RichText::new("Color").color(theme::TEXT_DIM));
                     if color_edit(ui, &mut self.brush.mat.color) {
                         self.brush.mat.enabled[0] = true;
@@ -2601,6 +2624,10 @@ impl PainterApp {
                         (Tool::PolyFill, _) => "Polygon fill",
                         (Tool::Path, StrokeTarget::Mask) => "Path (mask)",
                         (Tool::Path, _) => "Path",
+                        (Tool::Clone, StrokeTarget::Mask) => "Clone (mask)",
+                        (Tool::Clone, _) => "Clone",
+                        (Tool::Smear, StrokeTarget::Mask) => "Smear (mask)",
+                        (Tool::Smear, _) => "Smear",
                     };
                     let icon = match self.tool {
                         Tool::Paint => icons::PAINT_BRUSH,
@@ -2608,6 +2635,8 @@ impl PainterApp {
                         Tool::Picker => icons::EYEDROPPER,
                         Tool::PolyFill => icons::POLYGON,
                         Tool::Path => icons::PATH,
+                        Tool::Clone => icons::STAMP,
+                        Tool::Smear => icons::HAND_POINTING,
                     };
                     ui.label(egui::RichText::new(theme::with_icon(icon, name)).strong().color(Color32::WHITE));
                     ui.separator();
@@ -2699,7 +2728,9 @@ impl PainterApp {
                     s(ui, "Stroke opacity", &mut self.brush.opacity, 0.01..=1.0, true)
                         .on_hover_text("Hold Z and right-drag horizontally in a view to adjust stroke opacity");
                     s(ui, "Hardness", &mut self.brush.hardness, 0.0..=0.99, true);
-                    s(ui, "Spacing", &mut self.brush.spacing, 0.02..=3.0, true);
+                    ui.label(egui::RichText::new("Spacing").color(theme::TEXT_DIM));
+                    spacing_slider(ui, &mut self.brush.spacing);
+                    ui.add_space(6.0);
                     ui.label(egui::RichText::new("Symmetry").color(theme::TEXT_DIM));
                     egui::ComboBox::from_id_salt("symmetry")
                         .width(52.0)
@@ -2728,6 +2759,8 @@ impl PainterApp {
             (Tool::Eraser, icons::ERASER, "Eraser (2)"),
             (Tool::PolyFill, icons::POLYGON, "Polygon fill: triangles, quads, mesh parts or UV islands (3 / P)"),
             (Tool::Path, icons::PATH, "Path: place points, then paint along them; stitches, seams, panel lines (4 / L)"),
+            (Tool::Clone, icons::STAMP, "Clone: Ctrl+click a source, then paint to copy from it (5)"),
+            (Tool::Smear, icons::HAND_POINTING, "Smear: drag existing paint along the stroke (6)"),
             (Tool::Picker, icons::EYEDROPPER, "Pick material from the surface (I)"),
         ] {
             if theme::icon_button(ui, icon, self.tool == tool, 34.0).on_hover_text(tip).clicked() {
@@ -4261,12 +4294,25 @@ impl PainterApp {
     }
 
     fn brush_properties(&mut self, ui: &mut egui::Ui, content: bool) {
-        section(ui, if self.tool == Tool::Eraser { "Eraser" } else { "Brush" });
+        section(
+            ui,
+            match self.tool {
+                Tool::Eraser => "Eraser",
+                Tool::Clone => "Clone",
+                Tool::Smear => "Smear",
+                _ => "Brush",
+            },
+        );
+        if self.tool == Tool::Clone {
+            ui.label(egui::RichText::new("Ctrl+click on the surface to choose a source, then paint to copy from it.").small().color(theme::TEXT_DIM));
+        } else if self.tool == Tool::Smear {
+            ui.label(egui::RichText::new("Drag existing paint along the stroke. Works on paint layers and masks.").small().color(theme::TEXT_DIM));
+        }
         slider(ui, "Size", &mut self.brush.size, 2.0..=800.0);
         slider(ui, "Hardness", &mut self.brush.hardness, 0.0..=0.99);
         slider(ui, "Flow", &mut self.brush.flow, 0.01..=1.0);
         slider(ui, "Stroke opacity", &mut self.brush.opacity, 0.01..=1.0);
-        slider(ui, "Spacing", &mut self.brush.spacing, 0.02..=1.0);
+        labeled(ui, "Spacing", |ui| spacing_slider(ui, &mut self.brush.spacing));
         section(ui, "Brush tip");
         self.tip_picker(ui);
         if self.brush.tip.is_some() {
@@ -4300,6 +4346,8 @@ impl PainterApp {
         });
         ui.label(egui::RichText::new("Shift+click draws a straight line from the last stroke.").small().color(theme::TEXT_DIM));
 
+        self.stencil_section(ui);
+
         section(ui, "Grain");
         labeled(ui, "Texture", |ui| {
             let name = self.brush.grain.map_or("None", |i| crate::textures::TEXTURES[i].name);
@@ -4321,13 +4369,13 @@ impl PainterApp {
             ui.label(egui::RichText::new("A texture fixed to the surface that breaks up the paint: scratches, dust, chipping.").small().color(theme::TEXT_DIM));
         }
 
-        if content {
+        if content && !matches!(self.tool, Tool::Clone | Tool::Smear) {
             section(ui, if self.tool == Tool::Eraser { "Erase channels" } else { "Material" });
             material_controls(ui, &mut self.brush.mat, self.tool != Tool::Eraser);
             if self.tool != Tool::Eraser {
                 ui.label(egui::RichText::new("Tip: right-click a material in the shelf → Use as brush material.").small().color(theme::TEXT_DIM));
             }
-        } else if self.tool != Tool::Eraser && self.target == StrokeTarget::Mask {
+        } else if !content && !matches!(self.tool, Tool::Eraser | Tool::Clone | Tool::Smear) && self.target == StrokeTarget::Mask {
             section(ui, "Mask value");
             ui.horizontal(|ui| {
                 if ui.button("Black").clicked() {
@@ -5028,6 +5076,8 @@ impl PainterApp {
             opacity: self.brush.opacity,
             erase: self.poly.stroke_erase,
             grain: self.grain_params(),
+            mode: crate::engine::PaintMode::Paint,
+            stencil: None,
         };
         self.engine.stroke_polys(&geometry, &paint);
     }
@@ -5144,11 +5194,25 @@ impl PainterApp {
             self.status = "Fill layers are procedural. Add a mask to paint on it, or select a paint layer.".into();
             return false;
         }
-        if self.engine.begin_stroke(idx, self.target, self.brush.mat.enabled, erase) {
+        let moving_existing = matches!(self.tool, Tool::Clone | Tool::Smear);
+        if self.tool == Tool::Clone && !self.clone.has_source() {
+            self.status = "Ctrl+click where to copy from first.".into();
+            return false;
+        }
+        let enabled = match (&layer.content, moving_existing) {
+            (crate::engine::Content::Paint(channels), true) => std::array::from_fn(|channel| channels[channel].is_some()),
+            _ => self.brush.mat.enabled,
+        };
+        if self.engine.begin_stroke(idx, self.target, enabled, erase) {
+            if self.tool == Tool::Smear {
+                self.clone.start_smear();
+            }
             self.stroke = Some(StrokeInput { view: kind, last: at, lazy: at, pressure: self.pressure });
             true
         } else {
-            self.status = if erase {
+            self.status = if moving_existing {
+                "There is no painted content on this layer to move.".into()
+            } else if erase {
                 "Nothing to erase on the enabled channels.".into()
             } else {
                 "Enable at least one channel in the brush material.".into()
@@ -5211,12 +5275,26 @@ impl PainterApp {
         if let StrokeTarget::BakeFix(_) = self.target {
             mat.rough = self.brush.fix_value;
         }
+        let mode = match self.tool {
+            Tool::Clone | Tool::Smear => match self.clone_mode(kind, &stamps, self.tool == Tool::Smear) {
+                Some(mode) => mode,
+                None => return,
+            },
+            _ => crate::engine::PaintMode::Paint,
+        };
+        let decal_allowed = matches!(self.tool, Tool::Paint | Tool::Path) && self.target == StrokeTarget::Content;
+        let stencil = self.stencil_for(kind).map(|mut stencil| {
+            stencil.colors &= decal_allowed;
+            stencil
+        });
         let paint = BrushPaint {
             mat,
             mask_value: self.brush.mask_value,
             opacity: self.brush.opacity,
             erase: self.tool == Tool::Eraser,
             grain: self.grain_params(),
+            mode,
+            stencil,
         };
         let region = match kind {
             ViewKind::V3d => {
@@ -5282,7 +5360,7 @@ impl PainterApp {
 
     fn end_stroke(&mut self) {
         if let Some(s) = self.stroke.take() {
-            if matches!(self.tool, Tool::Paint | Tool::Eraser) {
+            if matches!(self.tool, Tool::Paint | Tool::Eraser | Tool::Clone | Tool::Smear) {
                 self.line_anchor = Some(LineAnchor { view: s.view, at: s.last, key: self.view_key(s.view) });
             }
             if let Some(entry) = self.engine.end_stroke() {
@@ -5410,6 +5488,11 @@ impl PainterApp {
         }
 
         // The path tool places and drags points instead of painting.
+        if self.stencil_input(ui, rect, resp) {
+            return;
+        }
+
+        // The path tool places and drags points instead of painting.
         if self.tool == Tool::Path {
             let cursor = hover.filter(|p| rect.contains(*p) && !mods.alt).map(local);
             let secondary = ui.input(|i| i.pointer.secondary_clicked()) && !mods.any();
@@ -5489,6 +5572,8 @@ impl PainterApp {
             let in_view = rect.contains(p);
             if pressed && in_view && !mods.alt && self.stroke.is_none() && resp.hovered() && self.tool == Tool::Picker {
                 self.pick_material(kind, local(p));
+            } else if pressed && in_view && !mods.alt && self.stroke.is_none() && resp.hovered() && self.tool == Tool::Clone && mods.ctrl {
+                self.set_clone_source(kind, local(p));
             } else if pressed && in_view && !mods.alt && self.stroke.is_none() && resp.hovered() {
                 // Shift+click: a straight line from where the last stroke ended.
                 let anchor = self.line_anchor.filter(|a| mods.shift && a.view == kind && a.key == self.view_key(kind));
@@ -5575,6 +5660,8 @@ impl PainterApp {
         };
         painter.image(id, rect, uv, Color32::WHITE);
         self.draw_path(&painter, kind, rect);
+        self.draw_stencil(&painter, rect);
+        self.draw_clone_source(&painter, kind, rect, resp.hover_pos());
         self.draw_gizmo(&painter, kind, rect);
         self.draw_cage_brush(&painter, kind);
         if let Some(b) = self.poly.box_drag.as_ref().filter(|b| b.view == kind) {
@@ -5792,6 +5879,7 @@ impl eframe::App for PainterApp {
         {
             self.shelf_previews = None;
         }
+        self.update_live_path(&ctx);
         self.path_keys(&ctx);
         self.shortcuts(&ctx);
         self.process_actions(&ctx);
