@@ -118,7 +118,7 @@ impl PainterApp {
     /// one in order; new sets start with one paint layer, at `sizes[k]` when
     /// given (a project or import about to fill them), else the default
     /// size. The edited set stays edited when it survives.
-    pub(super) fn rebuild_sets(&mut self, old_names: &[String], sizes: &[u32]) {
+    pub(super) fn rebuild_sets(&mut self, old_names: &[String], sizes: &[u32]) -> Result<(), String> {
         let new: Vec<(String, std::ops::Range<u32>)> =
             self.mesh.sets.iter().map(|s| (s.name.clone(), s.index_range())).collect();
         let mut used = vec![false; old_names.len()];
@@ -137,41 +137,47 @@ impl PainterApp {
             }
         }
         let old_active = self.sets.active;
+        let active = assign.iter().position(|a| *a == Some(old_active)).unwrap_or(0);
+        let size = |k: usize| sizes.get(k).copied().unwrap_or(self.prefs.default_resolution);
+        let fresh = |engine: &Engine, range: std::ops::Range<u32>, mesh: &crate::gpu::GpuMesh, res: u32| -> Result<Parked, String> {
+            let mut e = engine.try_sibling(mesh, range, res)?;
+            e.add_paint_layer(0, None, None, &mut UndoStack::default());
+            Ok(Parked { engine: e, selected: 0, target: StrokeTarget::Content })
+        };
+
+        // Build every missing set before moving the current engines. If an
+        // allocation fails, the existing texture-set stacks remain intact.
+        let mut fresh_sets: Vec<Option<Parked>> = (0..new.len()).map(|_| None).collect();
+        for (i, (_, range)) in new.iter().enumerate() {
+            let reusable = if i == active {
+                assign[i].is_some_and(|j| j == old_active || self.sets.parked.get(j).and_then(Option::as_ref).is_some())
+            } else {
+                assign[i].filter(|&j| j != old_active).is_some_and(|j| self.sets.parked.get(j).and_then(Option::as_ref).is_some())
+            };
+            if !reusable {
+                fresh_sets[i] = Some(fresh(&self.engine, range.clone(), &self.gpu_mesh, size(i))?);
+            }
+        }
+
         let mut old = std::mem::take(&mut self.sets.parked);
         old.resize_with(old_names.len().max(old_active + 1), || None);
-        let active = assign.iter().position(|a| *a == Some(old_active)).unwrap_or(0);
-        // Made at their final size: making every set at the default size and
-        // resizing it after costs several sets' worth of GPU memory at once.
-        let size = |k: usize| sizes.get(k).copied().unwrap_or(self.prefs.default_resolution);
-        let fresh = |engine: &Engine, range: std::ops::Range<u32>, mesh: &crate::gpu::GpuMesh, res: u32| {
-            let mut e = engine.sibling(mesh, range, res);
-            e.add_paint_layer(0, None, None, &mut UndoStack::default());
-            Parked { engine: e, selected: 0, target: StrokeTarget::Content }
-        };
         let mut parked = Vec::with_capacity(new.len());
-        for (i, (_, range)) in new.iter().enumerate() {
+        for i in 0..new.len() {
             if i == active {
                 parked.push(None);
                 continue;
             }
             let kept = assign[i].filter(|&j| j != old_active).and_then(|j| old[j].take());
-            let p = match kept {
-                Some(p) => p,
-                None => fresh(&self.engine, range.clone(), &self.gpu_mesh, size(i)),
-            };
-            parked.push(Some(p));
+            parked.push(Some(kept.or_else(|| fresh_sets[i].take()).expect("set was retained or prebuilt")));
         }
         if assign[active] != Some(old_active) {
-            let p = match assign[active].and_then(|j| old[j].take()) {
-                Some(p) => p,
-                None => fresh(&self.engine, new[active].1.clone(), &self.gpu_mesh, size(active)),
-            };
+            let p = assign[active].and_then(|j| old[j].take()).or_else(|| fresh_sets[active].take())
+                .expect("active set was retained or prebuilt");
             self.engine = p.engine;
             self.selected = p.selected;
             self.target = p.target;
         }
-        // History steps name sets by position; they only stay valid when
-        // every set kept its place.
+
         let identity = assign.len() == old_names.len() && assign.iter().enumerate().all(|(i, a)| *a == Some(i));
         if !identity {
             self.undo.clear();
@@ -196,6 +202,7 @@ impl PainterApp {
         for d in &mut self.graphs.docs {
             d.dirty = true;
         }
+        Ok(())
     }
 
     /// Flashes texture set `k` in the 3D view, to show which part of the mesh it is.
