@@ -134,6 +134,7 @@ impl PainterApp {
                 return;
             }
         };
+        let previous_source = self.stencil.source;
         self.stencil.source = StencilSource::Auto;
         match self.upload_stencil(name, file, ctx) {
             Ok(image) => {
@@ -141,7 +142,10 @@ impl PainterApp {
                 self.stencil.on = true;
                 self.status = "Stencil loaded. Hold S over the view: drag to move, right-drag to scale and turn.".into();
             }
-            Err(e) => self.status = format!("Stencil couldn't be uploaded to the GPU: {e}"),
+            Err(e) => {
+                self.stencil.source = previous_source;
+                self.status = format!("Stencil couldn't be uploaded to the GPU: {e}");
+            }
         }
     }
 
