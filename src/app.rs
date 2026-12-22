@@ -5184,6 +5184,10 @@ impl PainterApp {
     fn begin_stroke_on_target(&mut self, kind: ViewKind, at: Vec2, erase: bool) -> bool {
         let idx = self.selected;
         if let StrokeTarget::BakeFix(_) = self.target {
+            if matches!(self.tool, Tool::Clone | Tool::Smear) {
+                self.status = "Clone and smear work on paint layers and masks, not on bake fixes.".into();
+                return false;
+            }
             if self.engine.begin_stroke(0, self.target, [false; crate::engine::CHANNELS], erase) {
                 self.stroke = Some(StrokeInput { view: kind, last: at, lazy: at, pressure: self.pressure });
                 return true;
@@ -5493,7 +5497,7 @@ impl PainterApp {
             }
         }
 
-        // The path tool places and drags points instead of painting.
+        // Holding S moves, scales or rotates the stencil instead of painting.
         if self.stencil_input(ui, rect, resp) {
             return;
         }
