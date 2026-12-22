@@ -47,14 +47,6 @@ impl StencilSource {
         }
     }
 
-    fn index(self) -> Option<usize> {
-        match self {
-            Self::Red => Some(0),
-            Self::Green => Some(1),
-            Self::Blue => Some(2),
-            Self::Auto | Self::Alpha | Self::Brightness => None,
-        }
-    }
 }
 
 struct StencilImage {
@@ -145,7 +137,7 @@ impl PainterApp {
         self.stencil.source = StencilSource::Auto;
         self.stencil.image = Some(self.upload_stencil(name, file, ctx));
         self.stencil.on = true;
-        self.stencil.status_loaded();
+        self.status = "Stencil loaded. Hold S over the view: drag to move, right-drag to scale and turn.".into();
     }
 
     fn upload_stencil(&self, name: String, file: image::RgbaImage, ctx: &egui::Context) -> StencilImage {
@@ -277,12 +269,6 @@ impl PainterApp {
             }
         });
         ui.label(egui::RichText::new("Hold S over the view: drag to move, right-drag to scale and turn.").small().color(theme::TEXT_DIM));
-    }
-}
-
-impl StencilState {
-    fn status_loaded(&self) {
-        // Kept separate so changing the image always has the same user-facing status.
     }
 }
 
