@@ -25,6 +25,16 @@ use wgpu::util::DeviceExt;
 /// set. Bigger texture sets get the bake upscaled (see `Engine::set_maps`).
 pub const MAX_BAKE_RES: u32 = 4096;
 
+/// Smallest useful bake resolution. Below this the project remains open
+/// without mesh maps instead of retrying indefinitely.
+pub const MIN_BAKE_RES: u32 = 512;
+
+/// Next smaller bake resolution when the GPU refuses the current allocation.
+pub fn lower_bake_res(res: u32) -> Option<u32> {
+    let next = res / 2;
+    (next >= MIN_BAKE_RES).then_some(next)
+}
+
 /// How many packed map textures a bake makes (see `engine::MAPS`).
 pub const MAP_TEXTURES: usize = 5;
 
