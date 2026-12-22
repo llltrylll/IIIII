@@ -218,7 +218,7 @@ impl PainterApp {
         self.graphs.clear(&self.rs);
         self.apply_project_defaults();
         let sizes: Vec<u32> = sets.iter().map(|s| s.resolution).collect();
-        self.load_mesh_sized(mesh, ctx, &sizes);
+        if let Err(e) = self.load_mesh_sized(mesh, ctx, &sizes) { self.status = e; return; }
         let mut stack = Rebuilt::default();
         for (k, set) in sets.into_iter().enumerate() {
             self.switch_set(k);
@@ -226,7 +226,7 @@ impl PainterApp {
                 self.engine.delete_layer(0, &mut self.undo);
             }
             if self.engine.res != set.resolution {
-                self.engine.set_resolution(set.resolution, &self.gpu_mesh, &mut self.undo);
+                if let Err(e) = self.engine.set_resolution(set.resolution, &self.gpu_mesh, &mut self.undo) { self.status = e; return; }
             }
             let flat = self.engine.add_paint_layer_from(0, None, FLATTENED.into(), set.channels, &mut self.undo);
             stack.add(self.rebuild_spp_stack(&set.layers));
