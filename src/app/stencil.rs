@@ -135,12 +135,17 @@ impl PainterApp {
             }
         };
         self.stencil.source = StencilSource::Auto;
-        self.stencil.image = Some(self.upload_stencil(name, file, ctx));
-        self.stencil.on = true;
-        self.status = "Stencil loaded. Hold S over the view: drag to move, right-drag to scale and turn.".into();
+        match self.upload_stencil(name, file, ctx) {
+            Ok(image) => {
+                self.stencil.image = Some(image);
+                self.stencil.on = true;
+                self.status = "Stencil loaded. Hold S over the view: drag to move, right-drag to scale and turn.".into();
+            }
+            Err(e) => self.status = format!("Stencil couldn't be uploaded to the GPU: {e}"),
+        }
     }
 
-    fn upload_stencil(&self, name: String, file: image::RgbaImage, ctx: &egui::Context) -> StencilImage {
+    fn upload_stencil(&self, name: String, file: image::RgbaImage, ctx: &egui::Context) -> Result<StencilImage, String> {
         let pixels = stencil_pixels(&file, self.stencil.source);
         let size = [pixels.width() as usize, pixels.height() as usize];
         let handle = ctx.load_texture(
@@ -148,14 +153,16 @@ impl PainterApp {
             egui::ColorImage::from_rgba_unmultiplied(size, pixels.as_raw()),
             egui::TextureOptions::LINEAR,
         );
-        let tex = Arc::new(crate::gpu::upload_mips(
-            &self.rs.device,
-            &self.rs.queue,
-            pixels,
-            wgpu::TextureFormat::Rgba8Unorm,
-            "stencil",
-        ));
-        StencilImage { name, file, tex, handle }
+        let tex = Arc::new(crate::gpu::capture(&self.rs.device, || {
+            crate::gpu::upload_mips(
+                &self.rs.device,
+                &self.rs.queue,
+                pixels,
+                wgpu::TextureFormat::Rgba8Unorm,
+                "stencil",
+            )
+        })?);
+        Ok(StencilImage { name, file, tex, handle })
     }
 
     /// The mask for a stroke in this view; None means no active stencil.
@@ -255,7 +262,14 @@ impl PainterApp {
         if self.stencil.source != before
             && let Some(img) = self.stencil.image.take()
         {
-            self.stencil.image = Some(self.upload_stencil(img.name, img.file, ui.ctx()));
+            match self.upload_stencil(img.name.clone(), img.file.clone(), ui.ctx()) {
+                Ok(reloaded) => self.stencil.image = Some(reloaded),
+                Err(e) => {
+                    self.stencil.source = before;
+                    self.stencil.image = Some(img);
+                    self.status = format!("Stencil mask couldn't be changed: {e}");
+                }
+            }
         }
         slider(ui, "Scale", &mut self.stencil.scale, 0.02..=20.0);
         slider(ui, "Rotation", &mut self.stencil.angle, -180.0..=180.0);
