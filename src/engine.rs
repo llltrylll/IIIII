@@ -2983,10 +2983,14 @@ impl Engine {
         let stencil = paint.stencil.as_ref();
         let stencil_uniform = stencil.map_or([0.0; 8], |s| s.uniform);
         self.queue.write_buffer(&self.stencil_ubuf, 0, bytemuck::bytes_of(&stencil_uniform));
-        let decal = stencil.is_some_and(|s| s.colors)
+        let mut decal = stencil.is_some_and(|s| s.colors)
             && self.active.as_ref().is_some_and(|a| a.channels.contains(&0));
         if decal && self.decal.as_ref().is_none_or(|t| t.width != self.res) {
-            self.decal = Some(Tex::new(&self.device, "decal colors", self.res, self.res, DECAL_FORMAT, LAYER_USAGE));
+            match Tex::try_new(&self.device, "decal colors", self.res, self.res, DECAL_FORMAT, LAYER_USAGE) {
+                Ok(tex) => self.decal = Some(tex),
+                // The stencil mask still works; only painting the image's colors is skipped.
+                Err(_) => decal = false,
+            }
         }
 
         let device = &self.device;
