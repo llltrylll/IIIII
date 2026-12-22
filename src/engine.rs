@@ -1118,6 +1118,9 @@ fn try_accum_set(device: &wgpu::Device, res: u32, label: &str) -> Result<[Tex; A
         Tex::try_new(device, label, res, res, ACCUM_FORMATS[1], LAYER_USAGE)?,
         Tex::try_new(device, label, res, res, ACCUM_FORMATS[2], LAYER_USAGE)?,
         Tex::try_new(device, label, res, res, ACCUM_FORMATS[3], LAYER_USAGE)?,
+        Tex::try_new(device, label, res, res, ACCUM_FORMATS[4], LAYER_USAGE)?,
+        Tex::try_new(device, label, res, res, ACCUM_FORMATS[5], LAYER_USAGE)?,
+        Tex::try_new(device, label, res, res, ACCUM_FORMATS[6], LAYER_USAGE)?,
     ])
 }
 
@@ -4034,7 +4037,7 @@ impl Engine {
             }
         }
         if let Some(next) = baked_maps {
-            self.maps = next.try_into().map_err(|_| "baked map count changed unexpectedly")?;
+            self.maps = next.try_into().map_err(|_| "baked map count changed unexpectedly".to_string())?;
         }
         if let Some(next) = baked_custom {
             self.custom = next;
