@@ -1254,6 +1254,44 @@ fn labeled<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui) ->
     .inner
 }
 
+/// Samples a pointer segment at a fixed spacing and carries the unconsumed
+/// distance into the next event. Long pointer events can be split into
+/// GPU-sized batches without increasing the gap between brush stamps.
+fn sample_stroke_segment(
+    start: Vec2,
+    end: Vec2,
+    pressure_start: f32,
+    pressure_end: f32,
+    step: f32,
+) -> (Vec<(Vec2, f32)>, Vec2, f32) {
+    let delta = end - start;
+    let dist = delta.length();
+    if !dist.is_finite() || !step.is_finite() || step <= 0.0 || dist < step {
+        return (Vec::new(), start, pressure_start);
+    }
+
+    let dir = delta / dist;
+    let mut samples = Vec::new();
+    let mut travelled = step;
+    while travelled <= dist {
+        let t = travelled / dist;
+        samples.push((start + dir * travelled, pressure_start + (pressure_end - pressure_start) * t));
+        travelled += step;
+    }
+    let last = start + dir * (travelled - step);
+    let last_pressure = samples.last().map_or(pressure_start, |sample| sample.1);
+    (samples, last, last_pressure)
+}
+
+/// Surface and UV symmetry add a mirrored stamp for every input stamp.
+fn raw_stamp_batch_limit(kind: ViewKind, projection: BrushProjection, symmetry: u8) -> usize {
+    if kind == ViewKind::V3d && projection != BrushProjection::Screen && symmetry > 0 {
+        crate::engine::MAX_STAMPS / 2
+    } else {
+        crate::engine::MAX_STAMPS
+    }
+}
+
 /// Normal, uv and uv units per world unit at a point of a triangle.
 fn surface_at(mesh: &Mesh, tri: u32, bary: Vec3) -> (Vec3, Vec2, f32) {
     let v = |k: usize| &mesh.vertices[mesh.indices[tri as usize * 3 + k] as usize];
@@ -5488,7 +5526,9 @@ impl PainterApp {
     /// stroke direction `dir`) plus the brush's size, angle and position
     /// jitter, and pen pressure. Returns the stamp and its flow scale.
     fn make_stamp(&mut self, p: Vec2, dir: Option<Vec2>, pressure: f32) -> ([f32; 4], f32) {
-        let radius = self.brush.size * 0.5 * self.ppp;
+        // The stamp shader resolves in physical pixels. A half-pixel minimum
+        // prevents low pressure and size jitter from producing invisible dabs.
+        let radius = (self.brush.size * 0.5 * self.ppp).max(0.5);
         let b = &mut self.brush;
         let mut rnd = || {
             b.rng ^= b.rng << 13;
@@ -5497,7 +5537,8 @@ impl PainterApp {
             b.rng as f32 / u32::MAX as f32
         };
         let (r1, r2, r3, r4) = (rnd(), rnd(), rnd(), rnd());
-        let scale = (1.0 - b.size_jitter * r1) * if b.pressure_size { pressure } else { 1.0 };
+        let raw_scale = (1.0 - b.size_jitter * r1) * if b.pressure_size { pressure } else { 1.0 };
+        let scale = raw_scale.max(0.5 / radius);
         let offset = Vec2::new(r2 - 0.5, r3 - 0.5) * 2.0 * b.scatter * radius;
         let mut angle = b.angle.to_radians() + (r4 - 0.5) * std::f32::consts::TAU * b.angle_jitter;
         if b.follow
@@ -5982,59 +6023,70 @@ impl PainterApp {
 
     fn continue_stroke(&mut self, at: Vec2) {
         let pressure = self.pressure;
-        let (last, p0, kind, requested_step, step, dist, dir, spacing_capped) = {
+        let ppp = self.ppp;
+        let radius = (self.brush.size * 0.5 * ppp).max(0.5);
+        let spacing = self.brush.spacing;
+        let pressure_size = self.brush.pressure_size;
+        let min_jitter_scale = (1.0 - self.brush.size_jitter).clamp(0.0, 1.0);
+
+        let (kind, direction, points, requested_step, step) = {
             let Some(s) = &mut self.stroke else { return };
-            // Stabilizer: the brush follows the cursor on a string, only moving
-            // once the cursor pulls the string tight.
-            let string = self.brush.stabilize * self.ppp;
+
+            // Stabilizer: the brush follows the cursor on a string.
+            let string = self.brush.stabilize * ppp;
             let pull = at - s.lazy;
-            if pull.length() > string {
-                s.lazy += pull * (1.0 - string / pull.length());
+            let pull_length = pull.length();
+            if pull_length > string && pull_length.is_finite() {
+                s.lazy += pull * (1.0 - string / pull_length);
             }
             let at = s.lazy;
-            let radius = self.brush.size * 0.5 * self.ppp
-                * if self.brush.pressure_size { pressure.max(0.1) } else { 1.0 };
-            let requested_step = (self.brush.spacing * radius * 2.0).max(1.0);
-            let mut step = requested_step;
-            let delta = at - s.last;
-            let dist = delta.length();
-            if dist < step {
+
+            let pressure_scale = if pressure_size {
+                s.pressure.min(pressure).max(0.02)
+            } else {
+                1.0
+            };
+            // Use the smallest dab this segment can produce. Otherwise pressure
+            // or size jitter can shrink a dab below the sampling distance and
+            // leave isolated unpainted texels between stamps.
+            let minimum_radius = (radius * pressure_scale * min_jitter_scale).max(0.5);
+            let requested_step = (spacing * radius * 2.0).max(0.25);
+            let step = (spacing * minimum_radius * 2.0).max(0.25);
+            let direction = (at - s.last).normalize_or_zero();
+
+            let (points, last, last_pressure) =
+                sample_stroke_segment(s.last, at, s.pressure, pressure, step);
+            if points.is_empty() {
                 return;
             }
-            // Keep each input segment bounded. F6 reports whenever this
-            // safety cap increases the effective spacing.
-            let max = crate::engine::MAX_STAMPS as f32;
-            let spacing_capped = dist / step > max;
-            if spacing_capped {
-                step = dist / max;
-            }
-            (s.last, s.pressure, s.view, requested_step, step, dist, delta / dist, spacing_capped)
+            s.last = last;
+            s.pressure = last_pressure;
+            (s.view, direction, points, requested_step, step)
         };
 
-        let mut raw = std::mem::take(&mut self.stroke_raw_stamps);
-        raw.clear();
-        raw.reserve((dist / step).floor().max(1.0) as usize);
-        let mut travelled = step;
-        let mut last_pressure = p0;
-        while travelled <= dist {
-            // Generate the raw stamp directly; no intermediate Vec of points.
-            last_pressure = p0 + (pressure - p0) * travelled / dist;
-            raw.push(self.make_stamp(last + dir * travelled, Some(dir), last_pressure));
-            travelled += step;
-        }
         if self.meter.on {
-            self.meter.brush_stamps_per_segment.add(raw.len() as f64);
+            self.meter.brush_stamps_per_segment.add(points.len() as f64);
             self.meter.brush_spacing_requested_px.add(f64::from(requested_step));
             self.meter.brush_spacing_effective_px.add(f64::from(step));
-            if spacing_capped {
-                self.meter.brush_spacing_cap_frames += 1;
-            }
         }
-        if let Some(s) = self.stroke.as_mut() {
-            s.last = last + dir * (travelled - step);
-            s.pressure = last_pressure;
+
+        // Never widen spacing to satisfy the 512-stamp GPU buffer. For
+        // surface/UV projection symmetry expands each raw stamp into two.
+        let batch_limit = raw_stamp_batch_limit(
+            kind,
+            if kind == ViewKind::V3d { self.brush.projection } else { BrushProjection::Screen },
+            if kind == ViewKind::V3d { self.brush.symmetry } else { 0 },
+        );
+        let mut raw = std::mem::take(&mut self.stroke_raw_stamps);
+        raw.clear();
+        raw.reserve(batch_limit);
+        for chunk in points.chunks(batch_limit) {
+            raw.clear();
+            raw.extend(chunk.iter().map(|(point, sample_pressure)| {
+                self.make_stamp(*point, Some(direction), *sample_pressure)
+            }));
+            self.paint_stamps(kind, &raw);
         }
-        self.paint_stamps(kind, &raw);
         self.stroke_raw_stamps = raw;
     }
 
@@ -6538,6 +6590,46 @@ mod resolved_stamp_buffer_tests {
             assert!(scratch.is_empty(), "{projection:?} empty input must clear the output");
             assert_eq!(scratch.capacity(), capacity, "{projection:?} empty input must retain capacity");
         }
+    }
+}
+
+
+
+#[cfg(test)]
+mod brush_stroke_sampling_tests {
+    use super::*;
+
+    #[test]
+    fn long_segment_keeps_requested_spacing_beyond_gpu_batch_limit() {
+        let step = 0.25;
+        let (samples, last, pressure) =
+            sample_stroke_segment(Vec2::ZERO, Vec2::new(2048.0, 0.0), 0.2, 0.8, step);
+        assert!(samples.len() > crate::engine::MAX_STAMPS);
+        for pair in samples.windows(2) {
+            assert!((pair[0].0.distance(pair[1].0) - step).abs() < 1e-4);
+        }
+        assert!((last.x - samples.last().unwrap().0.x).abs() < 1e-4);
+        assert!((pressure - 0.8).abs() < 1e-4);
+    }
+
+    #[test]
+    fn residual_distance_carries_between_pointer_events() {
+        let (first, last, pressure) =
+            sample_stroke_segment(Vec2::ZERO, Vec2::new(1.1, 0.0), 0.2, 0.4, 0.5);
+        assert_eq!(first.len(), 2);
+        let (second, _, _) =
+            sample_stroke_segment(last, Vec2::new(2.0, 0.0), pressure, 0.8, 0.5);
+        assert_eq!(second.len(), 2);
+        assert!((first.last().unwrap().0.distance(second[0].0) - 0.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn symmetry_batch_size_accounts_for_mirrored_surface_and_uv_stamps() {
+        let limit = crate::engine::MAX_STAMPS;
+        assert_eq!(raw_stamp_batch_limit(ViewKind::V3d, BrushProjection::Surface, 1), limit / 2);
+        assert_eq!(raw_stamp_batch_limit(ViewKind::V3d, BrushProjection::Uv, 3), limit / 2);
+        assert_eq!(raw_stamp_batch_limit(ViewKind::V3d, BrushProjection::Screen, 1), limit);
+        assert_eq!(raw_stamp_batch_limit(ViewKind::V2d, BrushProjection::Surface, 1), limit);
     }
 }
 
