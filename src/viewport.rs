@@ -703,8 +703,7 @@ impl ViewTarget {
                     device, "screen paint packed depth MSAA", w, h,
                     wgpu::TextureFormat::Rgba8Unorm,
                     wgpu::TextureUsages::RENDER_ATTACHMENT
-                        | wgpu::TextureUsages::TEXTURE_BINDING
-                        | wgpu::TextureUsages::COPY_SRC,
+                        | wgpu::TextureUsages::TEXTURE_BINDING,
                     paint_depth_samples,
                 )),
                 display: Some(Tex::new(device, "view", w, h, COLOR_FORMAT, display)),
