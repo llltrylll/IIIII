@@ -1235,6 +1235,17 @@ struct ApplyUniform {
     /// Specular level, whether the stroke paints it, whether it paints the
     /// normal channel (flat), unused.
     s: [f32; 4],
+    /// Brush mode (0 paint, 1 clone, 2 smear) and source offset in UV.
+    k: [f32; 4],
+}
+
+/// What the brush does to the existing paint.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum PaintMode {
+    #[default]
+    Paint,
+    /// Pulls existing paint from an offset behind the brush in UV space.
+    Smear([f32; 2]),
 }
 
 /// What the brush deposits during a stroke.
@@ -4503,7 +4514,7 @@ impl Engine {
         paint: &BrushPaint,
         regions: Option<Vec<[f32; 4]>>,
     ) {
-        self.stroke_step_inner(stamps, su, depth, paint, regions, false, None, None);
+        self.stroke_step_inner(stamps, su, depth, paint, PaintMode::Paint, regions, false, None, None);
     }
 
     /// Same paint path, with optional GPU timestamps for F6.
@@ -4515,7 +4526,7 @@ impl Engine {
         paint: &BrushPaint,
         regions: Option<Vec<[f32; 4]>>,
     ) {
-        self.stroke_step_inner(stamps, su, depth, paint, regions, true, None, None);
+        self.stroke_step_inner(stamps, su, depth, paint, PaintMode::Paint, regions, true, None, None);
     }
 
     /// Screen projection using only triangles that can overlap the stamp's
@@ -4530,7 +4541,7 @@ impl Engine {
         paint: &BrushPaint,
         regions: Option<Vec<[f32; 4]>>,
     ) {
-        self.stroke_step_inner(stamps, su, depth, paint, regions, false, Some(mesh), Some(candidate_indices));
+        self.stroke_step_inner(stamps, su, depth, paint, PaintMode::Paint, regions, false, Some(mesh), Some(candidate_indices));
     }
 
     /// Profiled version of culling-aware per-triangle screen projection.
@@ -4544,7 +4555,49 @@ impl Engine {
         paint: &BrushPaint,
         regions: Option<Vec<[f32; 4]>>,
     ) {
-        self.stroke_step_inner(stamps, su, depth, paint, regions, true, Some(mesh), Some(candidate_indices));
+        self.stroke_step_inner(stamps, su, depth, paint, PaintMode::Paint, regions, true, Some(mesh), Some(candidate_indices));
+    }
+
+    /// Paints a batch using a moving source offset (used by the Smear tool).
+    pub fn stroke_step_with_mode(
+        &mut self,
+        stamps: &[Stamp],
+        su: StampUniform,
+        depth: &wgpu::TextureView,
+        paint: &BrushPaint,
+        mode: PaintMode,
+        regions: Option<Vec<[f32; 4]>>,
+    ) {
+        self.stroke_step_inner(stamps, su, depth, paint, mode, regions, false, None, None);
+    }
+
+    /// Profiled Smear path.
+    pub fn stroke_step_profiled_with_mode(
+        &mut self,
+        stamps: &[Stamp],
+        su: StampUniform,
+        depth: &wgpu::TextureView,
+        paint: &BrushPaint,
+        mode: PaintMode,
+        regions: Option<Vec<[f32; 4]>>,
+    ) {
+        self.stroke_step_inner(stamps, su, depth, paint, mode, regions, true, None, None);
+    }
+
+    /// Smear path using culling-aware screen/surface mesh indices.
+    pub fn stroke_step_screen_culled_with_mode(
+        &mut self,
+        mesh: &GpuMesh,
+        candidate_indices: &[u32],
+        stamps: &[Stamp],
+        su: StampUniform,
+        depth: &wgpu::TextureView,
+        paint: &BrushPaint,
+        mode: PaintMode,
+        regions: Option<Vec<[f32; 4]>>,
+        profile: bool,
+    ) {
+        self.stroke_step_inner(stamps, su, depth, paint, mode, regions, profile, Some(mesh), Some(candidate_indices));
     }
 
     fn stroke_step_inner(
@@ -4553,6 +4606,7 @@ impl Engine {
         mut su: StampUniform,
         depth: &wgpu::TextureView,
         paint: &BrushPaint,
+        mode: PaintMode,
         regions: Option<Vec<[f32; 4]>>,
         profile_gpu: bool,
         screen_mesh: Option<&GpuMesh>,
@@ -4623,6 +4677,9 @@ impl Engine {
         let mut encoder = device.create_command_encoder(&Default::default());
         let before = self.encode_lazy_stroke_start(&mut encoder);
         self.ensure_stroke_target();
+        if matches!(mode, PaintMode::Smear(_)) {
+            self.encode_rebase(&mut encoder);
+        }
         let stamp_attachments = [gpu::color_attachment(&self.stroke.view, wgpu::LoadOp::Load)];
         if let Some(mesh) = screen_mesh {
             // Keep UV geometry and padding in one render pass. Both write the
@@ -4696,7 +4753,7 @@ impl Engine {
                 pass.draw(0..3, 0..1);
             }
         }
-        self.encode_apply(&mut encoder, paint, profile.as_ref(), frame_scissors.as_deref());
+        self.encode_apply_with_mode(&mut encoder, paint, mode, profile.as_ref(), frame_scissors.as_deref());
         self.queue.submit([encoder.finish()]);
         if let Some(before) = before {
             before.request_map();
@@ -4818,11 +4875,38 @@ impl Engine {
         );
     }
 
-    /// Writes the stroke mask into the active stroke's target.
+    /// Takes the target as it is now as the source for the next Smear batch
+    /// and clears the previous batch's stroke coverage.
+    fn encode_rebase(&self, encoder: &mut wgpu::CommandEncoder) {
+        let Some(active) = &self.active else { return };
+        let Some(textures) = self.target_textures(active.layer_id, active.target, &active.channels) else { return };
+        let snapshots: Vec<&Tex> = match active.target {
+            StrokeTarget::Mask => self.snap_mask.iter().collect(),
+            _ => active.channels.iter().filter_map(|&channel| self.snap[channel].as_ref()).collect(),
+        };
+        for (source, snapshot) in textures.iter().zip(&snapshots) {
+            encoder.copy_texture_to_texture(source.copy_info(), snapshot.copy_info(), source.extent());
+        }
+        gpu::clear_texture(encoder, &self.stroke, wgpu::Color::TRANSPARENT);
+    }
+
+    /// Writes a regular paint stroke into its target.
     fn encode_apply(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
         paint: &BrushPaint,
+        profile: Option<&GpuStrokeProfileResources>,
+        scissors: Option<&[[u32; 4]]>,
+    ) {
+        self.encode_apply_with_mode(encoder, paint, PaintMode::Paint, profile, scissors);
+    }
+
+    /// Applies paint, clone or smear behavior against the current frame snapshot.
+    fn encode_apply_with_mode(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        paint: &BrushPaint,
+        mode: PaintMode,
         profile: Option<&GpuStrokeProfileResources>,
         scissors: Option<&[[u32; 4]]>,
     ) {
@@ -4842,6 +4926,10 @@ impl Engine {
             g: if matches!(target, StrokeTarget::BakeFix(_)) { [0.0; 4] } else { paint.grain },
             e: [m.emission[0], m.emission[1], m.emission[2], ch[EMISSION]],
             s: [m.specular, ch[SPECULAR], ch[NORMAL], 0.0],
+            k: match mode {
+                PaintMode::Paint => [0.0; 4],
+                PaintMode::Smear([x, y]) => [2.0, x, y, 0.0],
+            },
         };
         self.queue.write_buffer(&self.apply_ubuf, 0, bytemuck::bytes_of(&au));
 
