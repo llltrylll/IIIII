@@ -4166,7 +4166,7 @@ impl PainterApp {
                     self.pending.push(Action::ImportMesh);
                     ui.close();
                 }
-                if ui.button(theme::with_icon(icons::REFRESH_CW, "Update model (keep painting)…"))
+                if ui.button(theme::with_icon(icons::CUBE, "Update model (keep painting)…"))
                     .on_hover_text("Replace the geometry while preserving existing paint. Existing material names and exact UV triangle layouts must remain unchanged; new material sets are allowed.")
                     .clicked()
                 {
