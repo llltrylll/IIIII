@@ -1034,6 +1034,8 @@ pub struct PainterApp {
     active_channels: [bool; crate::engine::CHANNELS],
     /// Imported mesh objects hidden from the 3D view and picking.
     hidden_objects: Vec<bool>,
+    /// Imported objects that are allowed to block rays during low-poly mesh-map bakes.
+    occluding_objects: Vec<bool>,
     /// Independent revision for project settings that are not layer-history edits.
     project_settings_serial: u64,
     saved_project_settings_serial: u64,
@@ -2605,6 +2607,7 @@ impl PainterApp {
             mcp_env_waiters: Vec::new(),
             active_channels: [true; crate::engine::CHANNELS],
             hidden_objects: Vec::new(),
+            occluding_objects: Vec::new(),
             project_settings_serial: 0,
             saved_project_settings_serial: 0,
             autosaved_project_settings_serial: 0,
@@ -2712,6 +2715,7 @@ impl PainterApp {
         let old_names: Vec<String> = self.mesh.sets.iter().map(|s| s.name.clone()).collect();
         self.mesh = Arc::new(mesh);
         self.hidden_objects = vec![false; self.mesh.objects.len()];
+        self.occluding_objects = vec![true; self.mesh.objects.len()];
         self.project_settings_serial = self.project_settings_serial.wrapping_add(1);
         self.rebuild_sets(&old_names, sizes);
         if start_auto_bake {
