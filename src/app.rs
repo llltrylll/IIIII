@@ -11,7 +11,7 @@ use crate::engine::{
     Blend, BrushPaint, Content, Engine, FillParams, GEN_INPUTS, GenKind, Levels, MAPS, MapKind, MatValues, Stamp,
     StampUniform,
 };
-use crate::gpu::GpuMesh;
+use crate::gpu::{self, GpuMesh};
 use crate::icons;
 use crate::mesh::{Mesh, Primitive};
 use crate::polyfill::{FillMode, SelectOpts, Topology};
@@ -1610,7 +1610,7 @@ impl PainterApp {
                 gpu::capture(&rs.device, || baker.start(&rs.device, &rs.queue, mesh, &scene, settings, res))
             };
             match started {
-                Ok(Ok(run)) => {
+                Ok(run) => {
                     let key = bake_cache::key(&self.mesh, &self.bake_settings, res, set);
                     if reduced {
                         self.status = format!("Not enough GPU memory for a {full}² bake; baking mesh maps at {res}².");
@@ -1618,23 +1618,6 @@ impl PainterApp {
                     self.bake_job = Some(BakeJob::Running { run, key, scene, res, reduced });
                     ctx.request_repaint();
                     return;
-                }
-                Ok(Err(msg)) if gpu::allocation_failed(&msg) => {
-                    let _ = self.rs.device.poll(wgpu::PollType::wait_indefinitely());
-                    match bake::lower_bake_res(res) {
-                        Some(next) => {
-                            self.status = format!("Not enough GPU memory at {res}²; retrying the bake at {next}².");
-                            reduced = true;
-                            res = next;
-                        }
-                        None => {
-                            let msg = format!("Not enough GPU memory to bake mesh maps (tried down to {res}²). The project stays open without them.");
-                            self.fail_mcp_bake(&msg);
-                            self.status = msg;
-                            self.bake_next(ctx);
-                            return;
-                        }
-                    }
                 }
                 Err(msg) if gpu::allocation_failed(&msg) => {
                     let _ = self.rs.device.poll(wgpu::PollType::wait_indefinitely());
@@ -1652,12 +1635,6 @@ impl PainterApp {
                             return;
                         }
                     }
-                }
-                Ok(Err(msg)) => {
-                    self.fail_mcp_bake(&msg);
-                    self.status = msg;
-                    self.bake_next(ctx);
-                    return;
                 }
                 Err(msg) => {
                     self.fail_mcp_bake(&msg);
@@ -1732,10 +1709,10 @@ impl PainterApp {
                     gpu::capture(&rs.device, || baker.pump(&mut run, &rs.device, &rs.queue, ctx))
                 };
                 match pumped {
-                    Ok(Ok(None)) => {
+                    Ok(None) => {
                         self.bake_job = Some(BakeJob::Running { run, key, scene, res, reduced });
                     }
-                    Ok(Ok(Some(maps))) => {
+                    Ok(Some(maps)) => {
                         let report = run.report.clone();
                         let matched = match report.matched_names {
                             0 => String::new(),
@@ -1768,19 +1745,6 @@ impl PainterApp {
                         );
                         self.bake_next(ctx);
                     }
-                    Ok(Err(msg)) if gpu::allocation_failed(&msg) => {
-                        drop(run);
-                        let _ = self.rs.device.poll(wgpu::PollType::wait_indefinitely());
-                        match bake::lower_bake_res(res) {
-                            Some(next) => self.launch_bake(scene, next, ctx),
-                            None => {
-                                let msg = format!("Not enough GPU memory to bake mesh maps (tried down to {res}²). The project stays open without them.");
-                                self.fail_mcp_bake(&msg);
-                                self.status = msg;
-                                self.bake_next(ctx);
-                            }
-                        }
-                    }
                     Err(msg) if gpu::allocation_failed(&msg) => {
                         drop(run);
                         let _ = self.rs.device.poll(wgpu::PollType::wait_indefinitely());
@@ -1793,12 +1757,6 @@ impl PainterApp {
                                 self.bake_next(ctx);
                             }
                         }
-                    }
-                    Ok(Err(msg)) => {
-                        drop(run);
-                        self.fail_mcp_bake(&msg);
-                        self.status = msg;
-                        self.bake_next(ctx);
                     }
                     Err(msg) => {
                         drop(run);
@@ -2854,8 +2812,8 @@ impl PainterApp {
             (Tool::Eraser, icons::ERASER, "Eraser (2)"),
             (Tool::PolyFill, icons::POLYGON, "Polygon fill: triangles, quads, mesh parts or UV islands (3 / P)"),
             (Tool::Path, icons::PATH, "Path: place points, then paint along them; stitches, seams, panel lines (4 / L)"),
-            (Tool::Clone, icons::STAMP, "Clone: Ctrl+click a source, then paint to copy from it (5)"),
-            (Tool::Smear, icons::HAND_POINTING, "Smear: drag existing paint along the stroke (6)"),
+            (Tool::Clone, icons::COPY, "Clone: Ctrl+click a source, then paint to copy from it (5)"),
+            (Tool::Smear, icons::WIND, "Smear: drag existing paint along the stroke (6)"),
             (Tool::Picker, icons::EYEDROPPER, "Pick material from the surface (I)"),
         ] {
             if theme::icon_button(ui, icon, self.tool == tool, 34.0).on_hover_text(tip).clicked() {
