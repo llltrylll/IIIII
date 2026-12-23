@@ -345,6 +345,48 @@ impl Mesh {
         self.sets.iter().position(|s| s.tris.contains(&tri)).unwrap_or(0)
     }
 
+    /// Checks whether every existing material set retains the exact UV triangle layout.
+    /// New sets are allowed; missing/renamed old sets and changed UVs are rejected.
+    pub fn validate_paint_preserving_update(&self, newer: &Mesh) -> Result<(), String> {
+        fn signature(mesh: &Mesh, range: &Range<u32>) -> Result<Vec<[u32; 6]>, String> {
+            let mut triangles = Vec::with_capacity((range.end - range.start) as usize);
+            for tri in range.start as usize..range.end as usize {
+                let base = tri * 3;
+                let mut corners = [0u32; 6];
+                for corner in 0..3 {
+                    let vertex = mesh.indices[base + corner] as usize;
+                    let uv = mesh.vertices[vertex].uv;
+                    if !uv[0].is_finite() || !uv[1].is_finite() {
+                        return Err("The model contains non-finite UV coordinates.".into());
+                    }
+                    corners[corner * 2] = if uv[0] == 0.0 { 0 } else { uv[0].to_bits() };
+                    corners[corner * 2 + 1] = if uv[1] == 0.0 { 0 } else { uv[1].to_bits() };
+                }
+                let mut points = [[corners[0], corners[1]], [corners[2], corners[3]], [corners[4], corners[5]]];
+                points.sort_unstable();
+                triangles.push([points[0][0], points[0][1], points[1][0], points[1][1], points[2][0], points[2][1]]);
+            }
+            triangles.sort_unstable();
+            Ok(triangles)
+        }
+
+        for old_set in &self.sets {
+            let Some(new_set) = newer.sets.iter().find(|set| set.name == old_set.name) else {
+                return Err(format!(
+                    "The updated model is missing the existing material set '{}'. Keep its name; new material sets may be added, but existing painted sets cannot be removed or renamed.",
+                    old_set.name
+                ));
+            };
+            if signature(self, &old_set.tris)? != signature(newer, &new_set.tris)? {
+                return Err(format!(
+                    "The UV layout of material set '{}' changed. The update was cancelled to protect its existing paint.",
+                    old_set.name
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Loads an OBJ or FBX as the paintable mesh. Every object needs UVs.
     pub fn load_file(path: &std::path::Path) -> Result<Mesh, String> {
         let raw = crate::import::load(path)?;
