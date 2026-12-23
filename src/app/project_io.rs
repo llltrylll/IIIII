@@ -489,6 +489,7 @@ impl PainterApp {
                 v["name"] = json!(set.name);
                 v["tris"] = json!([set.tris.start, set.tris.end]);
                 v["selected"] = json!(selected);
+                v["occludes_bake"] = json!(self.sets.occluders.get(k).copied().unwrap_or(true));
                 v
             })
             .collect();
@@ -693,6 +694,12 @@ impl PainterApp {
             self.bake_settings = previous_bake_settings;
             return Err(e);
         }
+        self.sets.occluders = set_values
+            .iter()
+            .take(set_count)
+            .map(|sv| b(sv, "occludes_bake", true))
+            .collect();
+        self.sets.occluders.resize(set_count, true);
         self.graphs.clear(&self.rs);
         for gv in manifest["graphs"].as_array().into_iter().flatten() {
             let Some(id) = gv["id"].as_u64() else { continue };
