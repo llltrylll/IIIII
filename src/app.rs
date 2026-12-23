@@ -84,6 +84,8 @@ enum Tool {
     PolyFill,
     /// Lays the brush along an editable path (stitches, seams, panel lines).
     Path,
+    /// Drags existing paint along the brush movement.
+    Smear,
 }
 
 /// Bake cage preview (see `crate::cage`): probe results and what's drawn.
@@ -1011,6 +1013,8 @@ pub struct PainterApp {
     /// are created incrementally when the result reaches the UI thread.
     user_smarts_job: Option<mpsc::Receiver<smart_io::UserSmartData>>,
     path: path_tool::PathTool,
+    /// Previous UV position used as the source offset for the Smear brush.
+    smear_last_uv: Option<Vec2>,
     bake_preview: bake_live::LivePreview,
     custom_ui: bake_live::CustomUi,
     spp: spp_open::SppOpen,
@@ -2630,6 +2634,7 @@ impl PainterApp {
             user_smarts: Vec::new(),
             user_smarts_job: Some({ let _s = crate::startup_trace::span("new: smart_io::list_async"); smart_io::list_async(&cc.egui_ctx) }),
             path: Default::default(),
+            smear_last_uv: None,
             bake_preview: Default::default(),
             custom_ui: Default::default(),
             spp: Default::default(),
@@ -3290,6 +3295,7 @@ impl PainterApp {
             Tool::Picker => "Picker",
             Tool::PolyFill => "Polygon Fill",
             Tool::Path => "Path",
+            Tool::Smear => "Smear",
         };
         let project = self.project_path.as_ref()
             .map(|p| p.display().to_string())
@@ -4062,6 +4068,9 @@ impl PainterApp {
             if i.key_pressed(Key::Num4) || i.key_pressed(Key::L) {
                 self.set_tool(Tool::Path);
             }
+            if i.key_pressed(Key::Num6) {
+                self.set_tool(Tool::Smear);
+            }
             if i.key_pressed(Key::S) {
                 self.swap_colors();
             }
@@ -4493,6 +4502,8 @@ impl PainterApp {
                         (Tool::PolyFill, _) => "Polygon fill",
                         (Tool::Path, StrokeTarget::Mask) => "Path (mask)",
                         (Tool::Path, _) => "Path",
+                        (Tool::Smear, StrokeTarget::Mask) => "Smear (mask)",
+                        (Tool::Smear, _) => "Smear",
                     };
                     let icon = match self.tool {
                         Tool::Paint => icons::PAINT_BRUSH,
@@ -4500,6 +4511,7 @@ impl PainterApp {
                         Tool::Picker => icons::EYEDROPPER,
                         Tool::PolyFill => icons::POLYGON,
                         Tool::Path => icons::PATH,
+                        Tool::Smear => icons::WIND,
                     };
                     ui.label(egui::RichText::new(theme::with_icon(icon, name)).strong().color(Color32::WHITE));
                     ui.separator();
@@ -4613,6 +4625,7 @@ impl PainterApp {
             (Tool::Eraser, icons::ERASER, "Eraser (2)"),
             (Tool::PolyFill, icons::POLYGON, "Polygon fill: triangles, quads, mesh parts or UV islands (3 / P)"),
             (Tool::Path, icons::PATH, "Path: place points, then paint along them; stitches, seams, panel lines (4 / L)"),
+            (Tool::Smear, icons::WIND, "Smear: drag existing paint along the stroke (6)"),
             (Tool::Picker, icons::EYEDROPPER, "Pick material from the surface (I or A)"),
         ] {
             if theme::icon_button(ui, icon, self.tool == tool, 34.0).on_hover_text(tip).clicked() {
@@ -5821,6 +5834,10 @@ impl PainterApp {
     fn begin_stroke_on_target(&mut self, kind: ViewKind, at: Vec2, erase: bool) -> bool {
         let idx = self.selected;
         if let StrokeTarget::BakeFix(_) = self.target {
+            if self.tool == Tool::Smear {
+                self.status = "Smear works on paint layers and masks, not on bake fixes.".into();
+                return false;
+            }
             if self.engine.begin_stroke(0, self.target, [false; crate::engine::CHANNELS], erase) {
                 self.stroke = Some(StrokeInput { view: kind, last: at, lazy: at, pressure: self.pressure });
                 return true;
@@ -5837,9 +5854,18 @@ impl PainterApp {
             self.status = "Fill layers are procedural. Add a mask to paint on it, or select a paint layer.".into();
             return false;
         }
-        let enabled_channels =
-            project_settings_ui::effective_channel_mask(self.brush.mat.enabled, &self.active_channels);
+        let enabled_channels = if self.tool == Tool::Smear {
+            match &layer.content {
+                crate::engine::Content::Paint(channels) => std::array::from_fn(|channel| channels[channel].is_some()),
+                _ => self.brush.mat.enabled,
+            }
+        } else {
+            project_settings_ui::effective_channel_mask(self.brush.mat.enabled, &self.active_channels)
+        };
         if self.engine.begin_stroke(idx, self.target, enabled_channels, erase) {
+            if self.tool == Tool::Smear {
+                self.smear_last_uv = None;
+            }
             self.stroke = Some(StrokeInput { view: kind, last: at, lazy: at, pressure: self.pressure });
             true
         } else {
