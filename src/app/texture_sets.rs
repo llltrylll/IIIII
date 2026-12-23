@@ -36,6 +36,8 @@ pub(super) struct TextureSets {
     pub bake_queue: VecDeque<usize>,
     /// Per set: not drawn, not pickable (display only, not saved).
     pub hidden: Vec<bool>,
+    /// Per set: allowed to occlude other sets in low-poly-only mesh-map bakes.
+    pub occluders: Vec<bool>,
     /// Per set: always highlighted.
     pub pinned: Vec<bool>,
     /// The set flashing since a time (`egui` input time).
@@ -140,6 +142,11 @@ impl PainterApp {
                 *a = Some(j);
             }
         }
+        let old_occluders = self.sets.occluders.clone();
+        let new_occluders: Vec<bool> = assign
+            .iter()
+            .map(|a| a.as_ref().and_then(|&j| old_occluders.get(j).copied()).unwrap_or(true))
+            .collect();
         let old_active = self.sets.active;
         let active = assign.iter().position(|a| *a == Some(old_active)).unwrap_or(0);
         let size = |k: usize| sizes.get(k).copied().unwrap_or(self.prefs.default_resolution);
@@ -190,6 +197,7 @@ impl PainterApp {
         self.sets.active = active;
         self.sets.bake_queue.clear();
         self.sets.hidden = vec![false; new.len()];
+        self.sets.occluders = new_occluders;
         self.sets.pinned = vec![false; new.len()];
         self.sets.flash = None;
         self.undo.set = active;
@@ -285,13 +293,15 @@ impl PainterApp {
     pub(super) fn texture_set_list(&mut self, ui: &mut egui::Ui) {
         let n = self.mesh.sets.len();
         self.sets.hidden.resize(n, false);
+        self.sets.occluders.resize(n, true);
         self.sets.pinned.resize(n, false);
         let shown = self.sets.hidden.iter().filter(|h| !**h).count();
-        let (mut pick, mut hide, mut pin) = (None, None, None);
+        let (mut pick, mut hide, mut pin, mut occlusion) = (None, None, None, None);
         for (k, set) in self.mesh.sets.iter().enumerate() {
             let tris = set.tris.end - set.tris.start;
             let hidden = self.sets.hidden[k];
             let pinned = self.sets.pinned[k];
+            let occludes = self.sets.occluders[k];
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 let eye = if hidden { icons::EYE_SLASH } else { icons::EYE };
@@ -304,6 +314,20 @@ impl PainterApp {
                 }
                 if theme::icon_button(ui, icons::LIGHTBULB, pinned, 22.0).on_hover_text("Keep this texture set highlighted in the 3D view").clicked() {
                     pin = Some(k);
+                }
+                let low_only = self.bake_settings.high_poly.is_none();
+                let lighting_tip = if !low_only {
+                    "Per-set occlusion is available in Low poly only mode; the selected high-poly source remains the occluder."
+                } else if occludes {
+                    "Included in bake occlusion: this part can cast ambient shadows onto other texture sets. Click to exclude it; it will still receive its own maps."
+                } else {
+                    "Excluded from bake occlusion: this part will not cast ambient shadows onto other sets. It still receives its own maps."
+                };
+                let lighting = ui
+                    .add_enabled_ui(low_only, |ui| theme::icon_button(ui, icons::SUN, occludes, 22.0))
+                    .inner;
+                if lighting.on_hover_text(lighting_tip).clicked() {
+                    occlusion = Some(k);
                 }
                 let text = if hidden { egui::RichText::new(&set.name).color(theme::TEXT_DIM) } else { egui::RichText::new(&set.name) };
                 let row = theme::selectable(k == self.sets.active, text).min_size(egui::vec2(ui.available_width(), 22.0));
@@ -324,6 +348,16 @@ impl PainterApp {
         if let Some(k) = pin {
             self.sets.pinned[k] = !self.sets.pinned[k];
             ui.ctx().request_repaint();
+        }
+        if let Some(k) = occlusion {
+            self.sets.occluders[k] = !self.sets.occluders[k];
+            self.saved_serial = u64::MAX;
+            self.autosaved_serial = u64::MAX;
+            self.status = format!(
+                "{} {} bake occlusion. Use Update lighting to recalculate all texture sets.",
+                self.mesh.sets[k].name,
+                if self.sets.occluders[k] { "now participates in" } else { "no longer participates in" }
+            );
         }
         if let Some(k) = pick {
             self.pick_set(k, ui.ctx());
