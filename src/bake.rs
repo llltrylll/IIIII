@@ -1315,6 +1315,18 @@ pub fn prepare_cancellable(
     set: usize,
     cancel: &AtomicBool,
 ) -> Result<PreparedScene, String> {
+    prepare_cancellable_with_objects(low, settings, set, &[], cancel)
+}
+
+/// `occluding_objects` controls which imported low-poly objects block rays.
+/// The target Texture Set is always retained so it still receives its maps.
+pub fn prepare_cancellable_with_objects(
+    low: &Mesh,
+    settings: &BakeSettings,
+    set: usize,
+    occluding_objects: &[bool],
+    cancel: &AtomicBool,
+) -> Result<PreparedScene, String> {
     check_prepare_cancelled(cancel)?;
     if settings.id_source == IdSource::VertexColors && settings.high_poly.is_some() {
         return Err(
@@ -1551,7 +1563,32 @@ pub fn prepare_cancellable(
     // Baking needs node bounds and triangle order, not a second CPU triangle
     // array. Build those directly from the source indices.
     check_prepare_cancelled(cancel)?;
-    let (bvh_nodes, bvh_order) = Bvh::build_ordered(&positions, &indices);
+    let bvh_source_triangles: Vec<usize> = if settings.high_poly.is_none()
+        && !occluding_objects.is_empty()
+        && low.tri_object.len() == low_tris
+    {
+        (0..triangle_count)
+            .filter(|&triangle| {
+                let target_set = low.set_of(triangle as u32) == set;
+                let object = low.tri_object[triangle] as usize;
+                target_set || occluding_objects.get(object).copied().unwrap_or(true)
+            })
+            .collect()
+    } else {
+        (0..triangle_count).collect()
+    };
+    if bvh_source_triangles.is_empty() {
+        return Err("No triangles remain in the bake occlusion scene.".into());
+    }
+    let bvh_indices: Vec<u32> = bvh_source_triangles
+        .iter()
+        .flat_map(|&triangle| indices[triangle * 3..triangle * 3 + 3].iter().copied())
+        .collect();
+    let (bvh_nodes, filtered_order) = Bvh::build_ordered(&positions, &bvh_indices);
+    let bvh_order: Vec<u32> = filtered_order
+        .into_iter()
+        .map(|filtered| bvh_source_triangles[filtered as usize] as u32)
+        .collect();
     check_prepare_cancelled(cancel)?;
 
     // Curvature comes from the source mesh's vertices (see
