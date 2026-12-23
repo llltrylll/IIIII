@@ -6,6 +6,7 @@ on:
     branches:
       - gpt/stacked-uv-visible-pass
       - gpt/integrated-three-fronts
+      - gpt/mt-current-brush-model-lighting-20261223
       - feat/composite-uv-diagnostics-20261118
       - perf/postfx-bind-group-cache-20261120
   workflow_dispatch:
