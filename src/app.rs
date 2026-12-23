@@ -5918,11 +5918,53 @@ impl PainterApp {
         );
     }
 
+    /// Converts the last resolved stamp to UV and returns the paint offset
+    /// from the previous batch. A large jump is treated as a seam/off-mesh
+    /// transition, not as a drag across the whole texture.
+    fn smear_mode(&mut self, kind: ViewKind, stamps: &[Stamp]) -> Option<crate::engine::PaintMode> {
+        let (uv, radius) = match kind {
+            ViewKind::V3d => stamps.iter().rev().find_map(|stamp| {
+                (stamp[1][3] > 0.0).then(|| (Vec2::new(stamp[4][0], stamp[4][1]), stamp[2][3]))
+            })?,
+            ViewKind::V2d => {
+                let stamp = stamps.last()?;
+                let [w, h] = self.views.view2d.size;
+                let center = Vec2::new(w as f32, h as f32) * 0.5;
+                let zoom = self.cam2d.zoom.max(1.0);
+                let at = Vec2::new(stamp[0][0], stamp[0][1]);
+                let uv = (at - center - self.cam2d.pan) / zoom + Vec2::splat(0.5);
+                (uv, self.brush.size * 0.5 * self.ppp * stamp[0][2] / zoom)
+            }
+        };
+        let movement = self.smear_last_uv.map_or(Vec2::ZERO, |last| uv - last);
+        self.smear_last_uv = Some(uv);
+        let movement = if movement.length() > radius.max(1e-6) * 3.0 {
+            Vec2::ZERO
+        } else {
+            movement
+        };
+        Some(crate::engine::PaintMode::Smear((-movement).to_array()))
+    }
+
     fn paint_stamps(&mut self, kind: ViewKind, raw: &[([f32; 4], f32)]) {
-        let projection = if kind == ViewKind::V3d { self.brush.projection } else { BrushProjection::Screen };
+        let smear = self.tool == Tool::Smear;
+        let projection = if kind == ViewKind::V3d {
+            if smear && self.brush.projection == BrushProjection::Screen {
+                BrushProjection::Uv
+            } else {
+                self.brush.projection
+            }
+        } else {
+            BrushProjection::Screen
+        };
         let symmetry = if kind == ViewKind::V3d { self.brush.symmetry } else { 0 };
-        let batch_limit = raw_stamp_batch_limit(kind, projection, symmetry);
-        for chunk in raw.chunks(batch_limit) {
+        let mut batch_limit = raw_stamp_batch_limit(kind, projection, symmetry);
+        // Smear snapshots the target between batches. Four stamps keep the
+        // source offset local enough that dragging never samples far behind.
+        if smear {
+            batch_limit = batch_limit.min(4);
+        }
+        for chunk in raw.chunks(batch_limit.max(1)) {
             self.paint_stamps_batch(kind, chunk);
         }
     }
@@ -5931,7 +5973,22 @@ impl PainterApp {
         if kind == ViewKind::V3d {
             self.record_diagnostic_ray_samples(raw);
         }
-        let su = self.stamp_uniform(kind);
+        let smear = self.tool == Tool::Smear;
+        let projection = if kind == ViewKind::V3d {
+            if smear && self.brush.projection == BrushProjection::Screen {
+                BrushProjection::Uv
+            } else {
+                self.brush.projection
+            }
+        } else {
+            BrushProjection::Screen
+        };
+        let symmetry = if kind == ViewKind::V3d { self.brush.symmetry } else { 0 };
+        let mut su = self.stamp_uniform(kind);
+        if kind == ViewKind::V3d && smear && self.brush.projection == BrushProjection::Screen {
+            // Smear reads/writes paint in UV space; screen stamps have no UV offset.
+            su.proj[0] = 2.0;
+        }
         let resolve_started = self.meter.on.then(Instant::now);
         let mut stamps = std::mem::take(&mut self.resolved_stamps);
         match kind {
@@ -5940,8 +5997,8 @@ impl PainterApp {
                 let radius = self.brush.size * 0.5 * self.ppp;
                 resolve_stamps_into(
                     &self.mesh, &self.bvh, self.engine.triangles(), &self.cam,
-                    Vec2::new(w as f32, h as f32), self.brush.projection,
-                    self.brush.symmetry, radius, raw, &mut stamps,
+                    Vec2::new(w as f32, h as f32), projection,
+                    symmetry, radius, raw, &mut stamps,
                 );
             }
             // The 2D view is the texture: stamps land where they are drawn.
@@ -5953,6 +6010,19 @@ impl PainterApp {
         if let Some(started) = resolve_started {
             self.meter.resolve_cpu.add(started.elapsed().as_secs_f64() * 1000.0);
         }
+        if stamps.is_empty() {
+            self.resolved_stamps = stamps;
+            return;
+        }
+        let mode = if smear {
+            let Some(mode) = self.smear_mode(kind, &stamps) else {
+                self.resolved_stamps = stamps;
+                return;
+            };
+            mode
+        } else {
+            crate::engine::PaintMode::Paint
+        };
         let mut mat = self.brush.mat;
         mat.enabled = project_settings_ui::effective_channel_mask(mat.enabled, &self.active_channels);
         if let StrokeTarget::BakeFix(_) = self.target {
@@ -5971,7 +6041,7 @@ impl PainterApp {
                 let [w, h] = self.views.view3d.size;
                 let radius = self.brush.size * 0.5 * self.ppp;
                 let size = Vec2::new(w as f32, h as f32);
-                if self.brush.projection == BrushProjection::Screen {
+                if projection == BrushProjection::Screen {
                     let active_triangles = self.engine.triangles();
                     let regions = screen_stroke_plan_into(
                         &self.mesh,
@@ -5979,7 +6049,7 @@ impl PainterApp {
                         active_triangles.clone(),
                         &self.cam,
                         size,
-                        self.brush.symmetry,
+                        symmetry,
                         radius,
                         &stamps,
                         &mut self.screen_candidate_indices,
@@ -5989,7 +6059,7 @@ impl PainterApp {
                         self.meter.screen_total_triangles = (active_triangles.end - active_triangles.start) / 3;
                     }
                     regions
-                } else if self.brush.projection == BrushProjection::Surface {
+                } else if projection == BrushProjection::Surface {
                     let active_triangles = self.engine.triangles();
                     surface_stroke_plan_into(
                         &self.mesh,
@@ -6002,7 +6072,7 @@ impl PainterApp {
                         &mut self.screen_candidate_indices,
                     )
                 } else {
-                    stroke_region(&self.mesh, &self.bvh, self.engine.triangles(), &self.cam, size, self.brush.projection, self.brush.symmetry, radius, &stamps)
+                    stroke_region(&self.mesh, &self.bvh, self.engine.triangles(), &self.cam, size, projection, symmetry, radius, &stamps)
                 }
             }
             ViewKind::V2d => {
@@ -6025,35 +6095,27 @@ impl PainterApp {
             self.meter.region_cpu.add(started.elapsed().as_secs_f64() * 1000.0);
         }
         let stamp_started = Instant::now();
-        if kind == ViewKind::V3d
-            && matches!(self.brush.projection, BrushProjection::Screen | BrushProjection::Surface)
-        {
+        if kind == ViewKind::V3d && matches!(projection, BrushProjection::Screen | BrushProjection::Surface) {
             let indices = &self.screen_candidate_indices;
-            if self.meter.on {
-                self.engine.stroke_step_screen_culled_profiled(
-                    &self.gpu_mesh,
-                    indices,
-                    &stamps,
-                    su,
-                    self.views.view3d.paint_depth_view(),
-                    &paint,
-                    region,
-                );
-            } else {
-                self.engine.stroke_step_screen_culled(
-                    &self.gpu_mesh,
-                    indices,
-                    &stamps,
-                    su,
-                    self.views.view3d.paint_depth_view(),
-                    &paint,
-                    region,
-                );
-            }
+            self.engine.stroke_step_screen_culled_with_mode(
+                &self.gpu_mesh,
+                indices,
+                &stamps,
+                su,
+                self.views.view3d.paint_depth_view(),
+                &paint,
+                mode,
+                region,
+                self.meter.on,
+            );
         } else if self.meter.on {
-            self.engine.stroke_step_profiled(&stamps, su, self.views.view3d.depth_view(), &paint, region);
+            self.engine.stroke_step_profiled_with_mode(
+                &stamps, su, self.views.view3d.depth_view(), &paint, mode, region,
+            );
         } else {
-            self.engine.stroke_step(&stamps, su, self.views.view3d.depth_view(), &paint, region);
+            self.engine.stroke_step_with_mode(
+                &stamps, su, self.views.view3d.depth_view(), &paint, mode, region,
+            );
         }
         if self.meter.on {
             self.meter.steps_now += 1;
