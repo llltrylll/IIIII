@@ -372,6 +372,8 @@ enum Action {
     Exit,
     ChangeMesh(Primitive),
     ImportMesh,
+    /// Replaces geometry only when its texture sets map safely to the current paint stacks.
+    UpdateMesh,
     Undo,
     Redo,
     AddPaint,
@@ -1784,6 +1786,39 @@ impl PainterApp {
         }
     }
 
+    /// Updates geometry while preserving the current UV-space paint stacks.
+    /// This path refuses ambiguous material-set changes rather than guessing.
+    fn update_mesh(&mut self, mesh: Mesh, ctx: &egui::Context) {
+        if let Err(e) = self.mesh.validate_update_from(&mesh) {
+            self.status = format!("Model update cancelled: {e}");
+            return;
+        }
+
+        let old_name = self.mesh.name.clone();
+        let old_triangles = self.mesh.triangle_count();
+        let new_name = mesh.name.clone();
+        let new_triangles = mesh.triangle_count();
+        let set_count = mesh.sets.len();
+
+        match self.load_mesh_sized(mesh, ctx, &[]) {
+            Ok(()) => {
+                // Geometry replacement is not a layer edit, but it must still
+                // make the document unsaved and eligible for autosave.
+                self.saved_serial = u64::MAX;
+                self.autosaved_serial = u64::MAX;
+                let bake_status = if self.prefs.bake_on_load {
+                    "Mesh maps are being rebaked."
+                } else {
+                    "Re-bake mesh maps before using mesh-map generators."
+                };
+                self.status = format!(
+                    "Updated model '{old_name}' → '{new_name}' ({old_triangles} → {new_triangles} triangles, {set_count} texture sets). Layer stacks and paint textures were preserved. {bake_status} Paint alignment depends on the UV layout remaining compatible."
+                );
+            }
+            Err(e) => self.status = e,
+        }
+    }
+
     /// Loads `mesh`, making its new texture sets at `sizes` (per set, in
     /// order) instead of the default size. Texture-set allocation is preflighted
     /// before the current engines are moved or the mesh is committed.
@@ -1862,6 +1897,14 @@ impl PainterApp {
                     if let Some(path) = rfd::FileDialog::new().add_filter("Mesh (FBX, OBJ)", &crate::import::EXTENSIONS).pick_file() {
                         match Mesh::load_file(&path) {
                             Ok(mesh) => self.load_mesh(mesh, ctx),
+                            Err(e) => self.status = e,
+                        }
+                    }
+                }
+                Action::UpdateMesh => {
+                    if let Some(path) = rfd::FileDialog::new().add_filter("Mesh (FBX, OBJ)", &crate::import::EXTENSIONS).pick_file() {
+                        match Mesh::load_file(&path) {
+                            Ok(mesh) => self.update_mesh(mesh, ctx),
                             Err(e) => self.status = e,
                         }
                     }
@@ -2411,7 +2454,19 @@ impl PainterApp {
                         }
                     }
                 });
-                if ui.button(theme::with_icon(icons::CUBE, "Import mesh (FBX, OBJ)…")).clicked() {
+                if ui
+                    .button(theme::with_icon(icons::CUBE, "Update model (keep painting)…"))
+                    .on_hover_text("Replace the current geometry with a newer FBX/OBJ export. Keeps layer stacks and paint textures when material sets match. UV changes can shift paint.")
+                    .clicked()
+                {
+                    self.pending.push(Action::UpdateMesh);
+                    ui.close();
+                }
+                if ui
+                    .button(theme::with_icon(icons::CUBE, "Import mesh (FBX, OBJ)…"))
+                    .on_hover_text("Import or replace a mesh using the general texture-set matching behavior.")
+                    .clicked()
+                {
                     self.pending.push(Action::ImportMesh);
                     ui.close();
                 }
