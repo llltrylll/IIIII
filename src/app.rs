@@ -4312,6 +4312,28 @@ impl PainterApp {
                     if ui.small_button("↺").on_hover_text("Reset FOV").clicked() {
                         self.cam.fov_y = self.prefs.fov_deg.clamp(10.0, 120.0).to_radians();
                     }
+                    ui.separator();
+                    ui.label(egui::RichText::new("Stabilizer").strong());
+                    let mut stabilize_on = self.brush.stabilize > 0.0;
+                    if ui.toggle_value(&mut stabilize_on, "On")
+                        .on_hover_text("Enable lazy-mouse stabilization for brush strokes")
+                        .changed()
+                    {
+                        self.brush.stabilize = if stabilize_on { 20.0 } else { 0.0 };
+                    }
+                    let mut stabilize = self.brush.stabilize;
+                    if ui.add_sized(
+                        [110.0, 20.0],
+                        egui::Slider::new(&mut stabilize, 0.0..=100.0).show_value(true),
+                    )
+                    .on_hover_text("Stabilizer string length in screen points")
+                    .changed()
+                    {
+                        self.brush.stabilize = stabilize;
+                    }
+                    if ui.small_button("↺").on_hover_text("Disable stabilizer").clicked() {
+                        self.brush.stabilize = 0.0;
+                    }
                 });
             });
         });
