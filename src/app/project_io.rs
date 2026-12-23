@@ -1021,6 +1021,7 @@ impl PainterApp {
             "objects": mesh.objects,
             "tri_object": w.blob(bytemuck::cast_slice(&mesh.tri_object)),
             "hidden_objects": self.hidden_objects,
+            "occluding_objects": self.occluding_objects,
             "tri_color": mesh.tri_color.as_ref().map(|c| w.blob(bytemuck::cast_slice(c))),
             // Per-corner vertex colors: the ID mask palette and the mesh eyedropper read them.
             "tri_vertex_color": mesh.tri_vertex_color.as_ref().map(|c| w.blob(bytemuck::cast_slice(c))),
@@ -1288,6 +1289,11 @@ impl PainterApp {
             .map(|hidden| hidden.iter().map(|value| value.as_bool().unwrap_or(false)).take(self.mesh.objects.len()).collect())
             .unwrap_or_else(|| vec![false; self.mesh.objects.len()]);
         self.hidden_objects.resize(self.mesh.objects.len(), false);
+        self.occluding_objects = manifest["mesh"]["occluding_objects"]
+            .as_array()
+            .map(|values| values.iter().map(|value| value.as_bool().unwrap_or(true)).take(self.mesh.objects.len()).collect())
+            .unwrap_or_else(|| vec![true; self.mesh.objects.len()]);
+        self.occluding_objects.resize(self.mesh.objects.len(), true);
         self.graphs.clear(&self.rs);
         for gv in manifest["graphs"].as_array().into_iter().flatten() {
             let Some(id) = gv["id"].as_u64() else { continue };
