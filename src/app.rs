@@ -5319,15 +5319,27 @@ impl PainterApp {
     }
 
     fn paint_stamps(&mut self, kind: ViewKind, raw: &[([f32; 4], f32)]) {
-        let su = self.stamp_uniform(kind);
-        let projection = if kind == ViewKind::V3d { self.brush.projection } else { BrushProjection::Screen };
+        let mut su = self.stamp_uniform(kind);
+        let clone_or_smear = matches!(self.tool, Tool::Clone | Tool::Smear);
+        // Clone and smear sample the existing paint in UV space. Screen
+        // projection has no per-stamp UV data, so use UV projection as the
+        // fallback when the default screen mode is selected.
+        let projection = if kind == ViewKind::V3d {
+            if clone_or_smear && self.brush.projection == BrushProjection::Screen {
+                su.proj[0] = 2.0;
+                BrushProjection::Uv
+            } else {
+                self.brush.projection
+            }
+        } else {
+            BrushProjection::Screen
+        };
         let symmetry = if kind == ViewKind::V3d { self.brush.symmetry } else { 0 };
         let radius = (self.brush.size * 0.5 * self.ppp).max(0.5);
         let symmetry_limit = raw_stamp_batch_limit(kind, projection, symmetry);
-        // Smear rebases the target between GPU batches. Keep its batches short
-        // so one smear offset represents a local cursor movement, not hundreds
-        // of stamps worth of travel.
-        let batch_limit = symmetry_limit.min(if self.tool == Tool::Smear { 16 } else { crate::engine::MAX_STAMPS });
+        // Smear rebases the target between GPU batches. Keep each batch very
+        // short so its source offset stays local to the brush movement.
+        let batch_limit = symmetry_limit.min(if self.tool == Tool::Smear { 4 } else { crate::engine::MAX_STAMPS });
 
         // Resolve in bounded batches. Surface/UV symmetry duplicates each raw
         // stamp; passing 512 raw stamps straight through used to create 1024,
@@ -5446,7 +5458,14 @@ impl PainterApp {
     fn end_stroke(&mut self) {
         if let Some(s) = self.stroke.take() {
             if matches!(self.tool, Tool::Paint | Tool::Eraser | Tool::Clone | Tool::Smear) {
-                self.line_anchor = Some(LineAnchor { view: s.view, at: s.last, key: self.view_key(s.view) });
+                // Spacing carries a remainder between cursor events. Cap the
+                // stroke at the actual final cursor position so the tail does
+                // not stop short by up to one full stamp interval.
+                if s.lazy.distance(s.last) > 0.5 {
+                    let stamp = self.make_stamp(s.lazy, None, s.pressure);
+                    self.paint_stamps(s.view, &[stamp]);
+                }
+                self.line_anchor = Some(LineAnchor { view: s.view, at: s.lazy, key: self.view_key(s.view) });
             }
             if let Some(entry) = self.engine.end_stroke() {
                 self.undo.push("Paint stroke", crate::undo::Edit::Stroke(entry));
