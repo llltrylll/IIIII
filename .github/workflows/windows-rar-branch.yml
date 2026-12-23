@@ -1,0 +1,77 @@
+name: Windows RAR build (feature branch)
+
+on:
+  push:
+    branches:
+      - gpt/upstream-vram-paint-tools-20261222
+
+permissions:
+  contents: read
+
+jobs:
+  windows-rar:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Unit tests
+        run: cargo test --locked
+        env:
+          RUSTFLAGS: -D warnings
+
+      - name: Release build
+        run: cargo build --release --locked
+        env:
+          RUSTFLAGS: -D warnings
+
+      - name: Stage Windows application
+        shell: pwsh
+        run: ./scripts/package.ps1 -NoBuild
+
+      - name: Install WinRAR command-line tools
+        shell: pwsh
+        run: choco install winrar --yes --no-progress
+
+      - name: Create and verify RAR
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          $rarCandidates = @(
+            "$env:ProgramFiles\WinRAR\Rar.exe",
+            "${env:ProgramFiles(x86)}\WinRAR\Rar.exe",
+            "$env:ChocolateyInstall\lib\winrar\tools\Rar.exe"
+          )
+          $rar = $rarCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $rar) {
+            $rar = Get-ChildItem "$env:ChocolateyInstall\lib\winrar" -Filter Rar.exe -Recurse -ErrorAction SilentlyContinue |
+              Select-Object -First 1 -ExpandProperty FullName
+          }
+          if (-not $rar) { throw "WinRAR Rar.exe was not found after installation." }
+
+          $archive = "MaterialPainter-$version-windows-x64.rar"
+          Push-Location dist
+          try {
+            if (Test-Path $archive) { Remove-Item -Force $archive }
+            & $rar a -r -m3 $archive "Material Painter"
+            if ($LASTEXITCODE -ne 0) { throw "RAR creation failed with exit code $LASTEXITCODE." }
+            & $rar t $archive
+            if ($LASTEXITCODE -ne 0) { throw "RAR integrity test failed with exit code $LASTEXITCODE." }
+            Write-Host "Created and verified dist/$archive"
+          } finally {
+            Pop-Location
+          }
+
+      - name: Upload Windows RAR
+        uses: actions/upload-artifact@v4
+        with:
+          name: MaterialPainter-Windows-x64-RAR
+          path: dist/MaterialPainter-*-windows-x64.rar
+          if-no-files-found: error
+          retention-days: 14
