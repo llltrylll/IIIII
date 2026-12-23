@@ -1306,7 +1306,9 @@ fn unpack_depth24(packed: vec4<f32>) -> f32 {
     let tail = &source[start..];
     let end = tail.find(SAMPLE_END).expect("stamp MSAA visibility loop terminator must exist") + SAMPLE_END.len();
     const SINGLE_SAMPLE: &str = r#"        let sample_depth = unpack_depth24(textureLoad(depth_map, sp, 0)) * u.clip.y;
-        if (abs(surface_linear - sample_depth) > epsilon) {
+        // A nearer sample is an occluder; a farther sample may be an uncovered
+        // subpixel sliver of the face being painted.
+        if (sample_depth < surface_linear - epsilon) {
             return vec3<f32>(0.0);
         }
         visibility = 1.0;
@@ -1328,6 +1330,7 @@ mod stamp_shader_variant_tests {
         assert!(!source.contains("texture_depth_multisampled_2d"));
         assert!(!source.contains("textureNumSamples(depth_map)"));
         assert_eq!(source.matches("unpack_depth24(textureLoad(").count(), 2);
+        assert!(source.contains("if (sample_depth < surface_linear - epsilon)"));
 
         let full = format!("{}\n{}", include_str!("shaders/common.wgsl"), source);
         let module = wgpu::naga::front::wgsl::parse_str(&full)
