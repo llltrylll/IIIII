@@ -6656,3 +6656,46 @@ mod brush_stroke_sampling_tests {
     }
 }
 
+
+
+#[cfg(test)]
+mod brush_symmetry_regression_tests {
+    use super::*;
+
+    #[test]
+    fn screen_projection_emits_a_cpu_resolved_mirrored_stamp() {
+        let mesh = Primitive::RoundedCube.build();
+        let bvh = Bvh::from_mesh(&mesh);
+        let cam = OrbitCam::default();
+        let size = Vec2::new(1024.0, 768.0);
+        let raw = [([size.x * 0.5, size.y * 0.5, 1.0, 0.0], 1.0)];
+
+        let stamps = resolve_stamps(
+            &mesh,
+            &bvh,
+            0..mesh.indices.len() as u32,
+            &cam,
+            size,
+            BrushProjection::Screen,
+            1,
+            8.0,
+            &raw,
+        );
+
+        assert_eq!(stamps.len(), 2, "screen symmetry must append a mirrored stamp");
+        assert!(
+            Vec2::new(stamps[0][0][0], stamps[0][0][1])
+                .distance(Vec2::new(stamps[1][0][0], stamps[1][0][1])) > 0.5,
+            "mirrored stamp should land at a different screen position"
+        );
+    }
+
+    #[test]
+    fn mirrored_surface_and_uv_stamps_fit_the_engine_buffer_batch() {
+        let limit = crate::engine::MAX_STAMPS;
+        assert_eq!(raw_stamp_batch_limit(ViewKind::V3d, BrushProjection::Surface, 1), limit / 2);
+        assert_eq!(raw_stamp_batch_limit(ViewKind::V3d, BrushProjection::Uv, 3), limit / 2);
+        assert_eq!(raw_stamp_batch_limit(ViewKind::V3d, BrushProjection::Screen, 1), limit / 2);
+        assert_eq!(raw_stamp_batch_limit(ViewKind::V2d, BrushProjection::Screen, 1), limit);
+    }
+}
