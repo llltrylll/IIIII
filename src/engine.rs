@@ -1299,7 +1299,9 @@ fn unpack_depth24(packed: vec4<f32>) -> f32 {
     source = source.replacen(POSITION_LOAD, POSITION_LOAD_GL, 1);
 
     const SAMPLE_START: &str = "        let sample_count = textureNumSamples(depth_map);";
-    const SAMPLE_END: &str = "        visibility = f32(visible_samples) / f32(sample_count);";
+    // Replace the complete MSAA block, including its nested and projection
+    // braces. The GL variant has one encoded depth sample, not an MSAA texture.
+    const SAMPLE_END: &str = "            visibility = f32(visible_samples) / f32(sample_count);\n        }\n    }";
     let start = source.find(SAMPLE_START).expect("stamp MSAA visibility loop must exist");
     let tail = &source[start..];
     let end = tail.find(SAMPLE_END).expect("stamp MSAA visibility loop terminator must exist") + SAMPLE_END.len();
@@ -1307,7 +1309,8 @@ fn unpack_depth24(packed: vec4<f32>) -> f32 {
         if (abs(surface_linear - sample_depth) > epsilon) {
             return vec3<f32>(0.0);
         }
-        visibility = 1.0;"#;
+        visibility = 1.0;
+    }"#;
     source.replace_range(start..start + end, SINGLE_SAMPLE);
     source
 }
