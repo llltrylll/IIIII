@@ -1571,13 +1571,15 @@ impl PainterApp {
         self.sets.baking = set;
         let mesh = self.mesh.clone();
         let settings = self.bake_settings.clone();
+        let occluders = self.sets.occluders.clone();
         let (tx, rx) = mpsc::channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let key = bake_cache::key(&mesh, &settings, res, set);
+            let key = bake_cache::key_with_occluders(&mesh, &settings, res, set, &occluders);
             let prepared = match bake_cache::load(&key) {
                 Some(entry) => Ok(Prepared::Cached(entry)),
-                None => bake::prepare(&mesh, &settings, set).map(|scene| Prepared::Scene(scene, key)),
+                None => bake::prepare_with_occluders(&mesh, &settings, set, &occluders)
+                    .map(|scene| Prepared::Scene(scene, key)),
             };
             let _ = tx.send(prepared);
             ctx.request_repaint();
@@ -2160,6 +2162,7 @@ impl PainterApp {
                     self.engine.delete_layer(0, &mut self.undo);
                 }
                 self.graphs.clear(&self.rs);
+                self.sets.occluders.clear();
                 if self.engine.res != self.prefs.default_resolution {
                     if let Err(e) = self.engine.set_resolution(self.prefs.default_resolution, &self.gpu_mesh, &mut self.undo) {
                         self.status = e;
@@ -3500,6 +3503,13 @@ impl PainterApp {
         ui.horizontal(|ui| {
             if ui.add(egui::Button::new(egui::RichText::new("Bake mesh maps…").strong()).min_size(vec2(130.0, 24.0))).clicked() {
                 self.show_bake = true;
+            }
+            let busy = self.bake_job.is_some();
+            let update = ui
+                .add_enabled(!busy, egui::Button::new("Update lighting"))
+                .on_hover_text("Recalculate mesh maps for every texture set using the current bake settings and per-part occlusion switches.");
+            if update.clicked() {
+                self.pending.push(Action::BakeAll);
             }
             if let Some((p, what)) = self.bake_progress() {
                 ui.add(egui::ProgressBar::new(p).text(format!("{what} {:.0}%", p * 100.0)));
