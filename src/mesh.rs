@@ -323,27 +323,19 @@ impl Mesh {
     /// Checks whether a new geometry revision can replace this mesh without
     /// guessing which texture-set paint belongs to which material.
     ///
-    /// A single texture set is unambiguous even if its material name changes.
-    /// Multi-set documents require the same unique names in the same order so
-    /// layer stacks, paint textures, and per-set undo history remain attached.
+    /// Existing texture sets must keep their names so their layer stacks and
+    /// paint textures can be mapped safely. New sets are allowed and start
+    /// empty; removing or renaming an old set is rejected rather than guessed.
+    /// A single-set document may change that set's name.
     pub fn validate_update_from(&self, newer: &Mesh) -> Result<(), String> {
         if self.sets.len() == 1 && newer.sets.len() == 1 {
             return Ok(());
         }
-        if self.sets.len() != newer.sets.len() {
-            return Err(format!(
-                "Texture-set count changed ({} → {}). Keep the same material slots to update this model while preserving paint.",
-                self.sets.len(),
-                newer.sets.len()
-            ));
-        }
-        for (i, (old, new)) in self.sets.iter().zip(&newer.sets).enumerate() {
-            if old.name != new.name {
+        for old in &self.sets {
+            if !newer.sets.iter().any(|new| new.name == old.name) {
                 return Err(format!(
-                    "Texture set {} changed from '{}' to '{}'. Keep material names and order unchanged; nothing was replaced.",
-                    i + 1,
-                    old.name,
-                    new.name
+                    "The new model is missing the existing texture set '{}'. Keep every old material name; added sets are allowed, but removing or renaming a painted set would lose its paint mapping.",
+                    old.name
                 ));
             }
         }
@@ -933,7 +925,15 @@ pub(crate) mod set_tests {
             ("Right".into(), 0..count / 2),
             ("Left".into(), count / 2..count),
         ]);
-        assert!(old.validate_update_from(&reordered).is_err());
+        assert!(old.validate_update_from(&reordered).is_ok(), "material order may change when names remain stable");
+
+        let mut extended = split_plane();
+        extended.set_ranges(vec![
+            ("Left".into(), 0..count / 4),
+            ("New Detail".into(), count / 4..count / 2),
+            ("Right".into(), count / 2..count),
+        ]);
+        assert!(old.validate_update_from(&extended).is_ok(), "new material sets can be added without reassigning old paint");
     }
 
     #[test]
