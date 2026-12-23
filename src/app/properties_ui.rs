@@ -374,7 +374,21 @@ impl PainterApp {
 
     pub(super) fn brush_properties(&mut self, ui: &mut egui::Ui, content: bool) {
         let _ = content;
-        section(ui, if self.tool == Tool::Eraser { "Eraser" } else { "Brush" });
+        section(
+            ui,
+            match self.tool {
+                Tool::Eraser => "Eraser",
+                Tool::Smear => "Smear",
+                _ => "Brush",
+            },
+        );
+        if self.tool == Tool::Smear {
+            ui.label(
+                egui::RichText::new("Drag existing paint along the stroke. Smear moves the painted channels on paint layers and masks; it does not use the current brush color.")
+                    .small()
+                    .color(theme::TEXT_DIM),
+            );
+        }
         slider(ui, "Size", &mut self.brush.size, 2.0..=800.0);
         slider(ui, "Hardness", &mut self.brush.hardness, 0.0..=0.99);
         slider(ui, "Flow", &mut self.brush.flow, 0.01..=1.0);
