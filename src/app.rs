@@ -3218,6 +3218,10 @@ impl PainterApp {
             if slider(ui, "Field of view", &mut fov, 10.0..=90.0) {
                 self.cam.fov_y = fov.to_radians();
             }
+            labeled(ui, "Stabilizer", |ui| {
+                ui.add(egui::Slider::new(&mut self.brush.stabilize, 0.0..=200.0).max_decimals(0))
+                    .on_hover_text("Lazy mouse: the brush trails the cursor to smooth strokes");
+            });
 
             section(ui, "Shader");
             self.preview_shader_section(ui);
