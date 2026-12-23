@@ -99,6 +99,11 @@ fn file_stamp(h: &mut Hasher, path: &Option<PathBuf>) {
 /// The key of baking texture set `set` of `mesh` with `settings` at `res`
 /// (already clamped to the bake limit).
 pub fn key(mesh: &Mesh, settings: &BakeSettings, res: u32, set: usize) -> Key {
+    key_with_objects(mesh, settings, res, set, &[])
+}
+
+/// Object occlusion flags affect ray-based maps and are part of the cache identity.
+pub fn key_with_objects(mesh: &Mesh, settings: &BakeSettings, res: u32, set: usize, occluding_objects: &[bool]) -> Key {
     let mut h = Hasher::new();
     h.word(FORMAT_VERSION as u64);
     h.word(code_fingerprint());
@@ -109,6 +114,10 @@ pub fn key(mesh: &Mesh, settings: &BakeSettings, res: u32, set: usize) -> Key {
         h.word(((s.tris.start as u64) << 32) | s.tris.end as u64);
     }
     h.str(&format!("{settings:?}"));
+    h.word(occluding_objects.len() as u64);
+    for &enabled in occluding_objects {
+        h.word(u64::from(enabled));
+    }
     file_stamp(&mut h, &settings.high_poly);
     file_stamp(&mut h, &settings.cage);
     h.bytes(bytemuck::cast_slice(&mesh.vertices));
