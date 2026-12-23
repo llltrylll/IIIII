@@ -6120,6 +6120,7 @@ impl PainterApp {
             let requested_step = (spacing * radius * 2.0).max(0.25);
             let step = (spacing * minimum_radius * 2.0).max(0.25);
 
+            let segment_direction = (at - s.last).normalize_or_zero();
             let (points, last, last_pressure) =
                 sample_stroke_segment(s.last, at, s.pressure, pressure, step);
             if points.is_empty() {
@@ -6128,7 +6129,7 @@ impl PainterApp {
 
             s.last = last;
             s.pressure = last_pressure;
-            (s.view, (at - points[0].0).normalize_or_zero(), points, requested_step, step)
+            (s.view, segment_direction, points, requested_step, step)
         };
 
         if self.meter.on {
