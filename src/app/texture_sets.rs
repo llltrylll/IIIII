@@ -406,6 +406,9 @@ impl PainterApp {
         }
         self.sets.hidden[k] = hidden;
         self.rebuild_visible_bvh();
+        // Texture-set visibility also changes the occluders in the viewport.
+        // Refresh the directional key-light shadow map with the new geometry.
+        self.views.invalidate_shadow();
         self.poly.shown = None;
         self.vertex_id.shown = None;
         self.overlays.clear(OverlaySlot::Selection);
