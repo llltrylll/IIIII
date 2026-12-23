@@ -1124,6 +1124,24 @@ fn try_accum_set(device: &wgpu::Device, res: u32, label: &str) -> Result<[Tex; A
     ])
 }
 
+/// A paint region expressed in UV coordinates, expanded by the same margin
+/// used for partial recompositing so dilated texels at island borders are kept.
+fn paint_scissor(region: Option<[f32; 4]>, res: u32) -> Option<[u32; 4]> {
+    let [u0, v0, u1, v1] = region?;
+    if res == 0 || ![u0, v0, u1, v1].iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let size = res as f32;
+    let margin = (DILATE_PASSES + 2) as f32;
+    let lo = |v: f32| (v * size - margin).floor().clamp(0.0, size) as u32;
+    let hi = |v: f32| (v * size + margin).ceil().clamp(0.0, size) as u32;
+    let x0 = lo(u0).min(res - 1);
+    let y0 = lo(v0).min(res - 1);
+    let x1 = hi(u1).max(x0 + 1).min(res);
+    let y1 = hi(v1).max(y0 + 1).min(res);
+    Some([x0, y0, x1, y1])
+}
+
 impl Engine {
     /// A document of one texture set covering the whole mesh.
     pub fn new(rs: &egui_wgpu::RenderState, mesh: &GpuMesh, bounds: (Vec3, Vec3), res: u32) -> Engine {
@@ -2974,6 +2992,7 @@ impl Engine {
         if self.active.is_none() || stamps.is_empty() {
             return;
         }
+        let scissor = paint_scissor(region, self.res);
         self.add_region(region);
         let stamps = &stamps[..stamps.len().min(MAX_STAMPS)];
         su.view[3] = stamps.len() as f32;
@@ -3022,6 +3041,9 @@ impl Engine {
             );
             pass.set_pipeline(&self.p.stamp);
             pass.set_bind_group(0, &stamp_bg, &[]);
+            if let Some([x0, y0, x1, y1]) = scissor {
+                pass.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
+            }
             pass.draw(0..3, 0..1);
         }
         if decal {
@@ -3029,9 +3051,12 @@ impl Engine {
             let mut pass = gpu::pass(&mut encoder, "stencil colors", &[gpu::color_attachment(&dst.view, wgpu::LoadOp::Load)]);
             pass.set_pipeline(&self.p.stencil_color);
             pass.set_bind_group(0, &stamp_bg, &[]);
+            if let Some([x0, y0, x1, y1]) = scissor {
+                pass.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
+            }
             pass.draw(0..3, 0..1);
         }
-        self.encode_apply_with(&mut encoder, paint, decal);
+        self.encode_apply_with(&mut encoder, paint, decal, scissor);
         self.queue.submit([encoder.finish()]);
     }
 
@@ -3124,11 +3149,17 @@ impl Engine {
 
     /// Writes the stroke mask into the active stroke's target.
     fn encode_apply(&mut self, encoder: &mut wgpu::CommandEncoder, paint: &BrushPaint) {
-        self.encode_apply_with(encoder, paint, false);
+        self.encode_apply_with(encoder, paint, false, None);
     }
 
     /// Applies a stroke, optionally using the stencil colors instead of the brush color.
-    fn encode_apply_with(&mut self, encoder: &mut wgpu::CommandEncoder, paint: &BrushPaint, decal: bool) {
+    fn encode_apply_with(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        paint: &BrushPaint,
+        decal: bool,
+        scissor: Option<[u32; 4]>,
+    ) {
         let Some(active) = &self.active else { return };
         let (target, channels, layer_id) = (active.target, active.channels.clone(), active.layer_id);
         let mut ch = [0.0f32; CHANNELS];
@@ -3205,6 +3236,9 @@ impl Engine {
             let mut pass = gpu::pass(encoder, "apply", &attachments);
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &apply_bg, &[]);
+            if let Some([x0, y0, x1, y1]) = scissor {
+                pass.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
+            }
             pass.draw(0..3, 0..1);
         }
         if matches!(target, StrokeTarget::BakeFix(_)) {
@@ -4115,5 +4149,29 @@ impl Engine {
             ("paint layers", mb(self.layers.iter().map(|l| l.vram_bytes()).sum())),
             ("fill images", mb(unique_images)),
         ]
+    }
+}
+
+
+#[cfg(test)]
+mod paint_scissor_tests {
+    use super::*;
+
+    #[test]
+    fn paint_scissor_expands_for_uv_border_dilation() {
+        let scissor = paint_scissor(Some([0.5, 0.5, 0.6, 0.6]), 2048).unwrap();
+        let margin = DILATE_PASSES + 2;
+        assert!(scissor[0] <= (0.5 * 2048.0) as u32 - margin);
+        assert!(scissor[1] <= (0.5 * 2048.0) as u32 - margin);
+        assert!(scissor[2] >= (0.6 * 2048.0) as u32 + margin);
+        assert!(scissor[3] >= (0.6 * 2048.0) as u32 + margin);
+    }
+
+    #[test]
+    fn paint_scissor_clamps_to_texture_and_never_becomes_empty() {
+        assert_eq!(paint_scissor(Some([-2.0, -2.0, -1.0, -1.0]), 512), Some([0, 0, 1, 1]));
+        assert_eq!(paint_scissor(Some([2.0, 2.0, 3.0, 3.0]), 512), Some([511, 511, 512, 512]));
+        assert_eq!(paint_scissor(Some([0.1, 0.2, 0.3, 0.4]), 0), None);
+        assert_eq!(paint_scissor(Some([f32::NAN, 0.0, 1.0, 1.0]), 512), None);
     }
 }
