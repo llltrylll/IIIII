@@ -677,7 +677,7 @@ impl ViewTarget {
                 wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING
             };
             let samples = if gl_depth_color { 1 } else { MSAA };
-            let paint_depth_samples = samples;
+            let paint_depth_samples = MSAA;
             let color = if samples == 1 {
                 // Single-sample HDR is both the render target and the post input.
                 Tex::new(device, "view hdr single sample", w, h, HDR_FORMAT, display)
@@ -694,17 +694,18 @@ impl ViewTarget {
                 color,
                 resolve,
                 depth: Some(depth),
-                // Vulkan samples this depth texture directly. GL uses it only as a
-                // depth attachment and samples the parallel RGBA8 target below.
+                // Vulkan samples this depth texture directly. OpenGL uses it as the
+                // depth attachment for a matching 4x RGBA8 color target, sampled below.
                 paint_depth: Some(Tex::new_ms(
                     device, "screen paint depth", w, h, DEPTH_FORMAT, paint_depth_usage, paint_depth_samples
                 )),
-                paint_depth_color: gl_depth_color.then(|| Tex::new_without_srgb_view(
-                    device, "screen paint packed depth", w, h,
+                paint_depth_color: gl_depth_color.then(|| Tex::new_ms(
+                    device, "screen paint packed depth MSAA", w, h,
                     wgpu::TextureFormat::Rgba8Unorm,
                     wgpu::TextureUsages::RENDER_ATTACHMENT
                         | wgpu::TextureUsages::TEXTURE_BINDING
                         | wgpu::TextureUsages::COPY_SRC,
+                    paint_depth_samples,
                 )),
                 display: Some(Tex::new(device, "view", w, h, COLOR_FORMAT, display)),
             }
@@ -1263,7 +1264,7 @@ impl ViewRenderer {
             },
             primitive: wgpu::PrimitiveState::default(),
             depth_stencil: depth(true, wgpu::CompareFunction::Less),
-            multisample: ms(if gl_depth_color { 1 } else { MSAA }),
+            multisample: ms(MSAA),
             fragment: Some(wgpu::FragmentState {
                 module: &module,
                 entry_point: Some(paint_depth_entry),

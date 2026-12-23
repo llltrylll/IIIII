@@ -1276,7 +1276,7 @@ fn stamp_shader_source(gl_depth_color: bool) -> String {
     }
 
     const DEPTH_BINDING: &str = "@group(0) @binding(4) var depth_map: texture_depth_multisampled_2d;";
-    const COLOR_BINDING: &str = "@group(0) @binding(4) var depth_map: texture_2d<f32>;";
+    const COLOR_BINDING: &str = "@group(0) @binding(4) var depth_map: texture_multisampled_2d<f32>;";
     const UNPACK: &str = r#"
 fn unpack_depth24(packed: vec4<f32>) -> f32 {
     let bytes = vec3<u32>(round(clamp(packed.rgb, vec3<f32>(0.0), vec3<f32>(1.0)) * 255.0));
@@ -1298,22 +1298,10 @@ fn unpack_depth24(packed: vec4<f32>) -> f32 {
     assert_eq!(source.matches(POSITION_LOAD).count(), 1, "stamp position depth load must remain unique");
     source = source.replacen(POSITION_LOAD, POSITION_LOAD_GL, 1);
 
-    const SAMPLE_START: &str = "        let sample_count = textureNumSamples(depth_map);";
-    // Replace the complete MSAA block, including its nested and projection
-    // braces. The GL variant has one encoded depth sample, not an MSAA texture.
-    const SAMPLE_END: &str = "            visibility = f32(visible_samples) / f32(sample_count);\n        }\n    }";
-    let start = source.find(SAMPLE_START).expect("stamp MSAA visibility loop must exist");
-    let tail = &source[start..];
-    let end = tail.find(SAMPLE_END).expect("stamp MSAA visibility loop terminator must exist") + SAMPLE_END.len();
-    const SINGLE_SAMPLE: &str = r#"        let sample_depth = unpack_depth24(textureLoad(depth_map, sp, 0)) * u.clip.y;
-        // A nearer sample is an occluder; a farther sample may be an uncovered
-        // subpixel sliver of the face being painted.
-        if (sample_depth < surface_linear - epsilon) {
-            return vec3<f32>(0.0);
-        }
-        visibility = 1.0;
-    }"#;
-    source.replace_range(start..start + end, SINGLE_SAMPLE);
+    const SAMPLE_LOAD: &str = "let sample_depth = lin_depth(textureLoad(depth_map, sp, i32(sample)));";
+    const SAMPLE_LOAD_GL: &str = "let sample_depth = unpack_depth24(textureLoad(depth_map, sp, i32(sample))) * u.clip.y;";
+    assert_eq!(source.matches(SAMPLE_LOAD).count(), 1, "stamp MSAA sample load must remain unique");
+    source = source.replacen(SAMPLE_LOAD, SAMPLE_LOAD_GL, 1);
     source
 }
 
@@ -1323,14 +1311,13 @@ mod stamp_shader_variant_tests {
     use eframe::wgpu;
 
     #[test]
-    fn gl_stamp_variant_uses_single_sample_color_depth_and_valid_wgsl() {
+    fn gl_stamp_variant_uses_multisampled_color_depth_and_valid_wgsl() {
         let source = stamp_shader_source(true);
-        assert!(source.contains("texture_2d<f32>"));
-        assert!(!source.contains("texture_multisampled_2d"));
-        assert!(!source.contains("texture_depth_multisampled_2d"));
-        assert!(!source.contains("textureNumSamples(depth_map)"));
-        assert_eq!(source.matches("unpack_depth24(textureLoad(").count(), 2);
-        assert!(source.contains("if (sample_depth < surface_linear - epsilon)"));
+        assert!(source.contains("var depth_map: texture_multisampled_2d<f32>;"));
+        assert!(!source.contains("var depth_map: texture_depth_multisampled_2d;"));
+        assert!(source.contains("textureNumSamples(depth_map)"));
+        assert_eq!(source.matches("unpack_depth24(textureLoad(depth_map").count(), 2);
+        assert!(source.contains("visibility = f32(visible_samples) / f32(sample_count);"));
 
         let full = format!("{}\n{}", include_str!("shaders/common.wgsl"), source);
         let module = wgpu::naga::front::wgsl::parse_str(&full)

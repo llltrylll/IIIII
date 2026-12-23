@@ -372,16 +372,8 @@ impl PainterApp {
         });
     }
 
-    pub(super) fn brush_properties(&mut self, ui: &mut egui::Ui, content: bool) {
-        let _ = content;
-        section(
-            ui,
-            match self.tool {
-                Tool::Eraser => "Eraser",
-                Tool::Smear => "Smear",
-                _ => "Brush",
-            },
-        );
+    pub(super) fn brush_settings(&mut self, ui: &mut egui::Ui) {
+        section(ui, "Brush / Stroke");
         if self.tool == Tool::Smear {
             ui.label(
                 egui::RichText::new("Drag existing paint along the stroke. Smear moves the painted channels on paint layers and masks; it does not use the current brush color.")
@@ -448,6 +440,9 @@ impl PainterApp {
             ui.label(egui::RichText::new("A texture fixed to the surface that breaks up the paint: scratches, dust, chipping.").small().color(theme::TEXT_DIM));
         }
 
+    }
+
+    pub(super) fn brush_properties(&mut self, ui: &mut egui::Ui, content: bool) {
         if content {
             section(ui, if self.tool == Tool::Eraser { "Erase channels" } else { "Material" });
             material_controls(ui, &mut self.brush.mat, self.tool != Tool::Eraser, &self.active_channels);
