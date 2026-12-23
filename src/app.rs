@@ -604,6 +604,46 @@ fn surface_at(mesh: &Mesh, tri: u32, bary: Vec3) -> (Vec3, Vec2, f32) {
     (n, uv, scale)
 }
 
+/// Samples a cursor segment at a fixed distance, carrying the residual
+/// distance forward from the last emitted stamp. The caller can split the
+/// returned samples into GPU-sized batches without changing their spacing.
+fn sample_stroke_segment(
+    start: Vec2,
+    end: Vec2,
+    pressure_start: f32,
+    pressure_end: f32,
+    step: f32,
+) -> (Vec<(Vec2, f32)>, Vec2, f32) {
+    let delta = end - start;
+    let dist = delta.length();
+    if !dist.is_finite() || !step.is_finite() || step <= 0.0 || dist < step {
+        return (Vec::new(), start, pressure_start);
+    }
+
+    let dir = delta / dist;
+    let mut samples = Vec::new();
+    let mut travelled = step;
+    while travelled <= dist {
+        let t = travelled / dist;
+        samples.push((start + dir * travelled, pressure_start + (pressure_end - pressure_start) * t));
+        travelled += step;
+    }
+
+    let last = start + dir * (travelled - step);
+    let last_pressure = samples.last().map_or(pressure_start, |sample| sample.1);
+    (samples, last, last_pressure)
+}
+
+/// The surface and UV projections add a second stamp for each mirrored stamp.
+/// Keep each raw batch small enough that the resolved batch fits the GPU buffer.
+fn raw_stamp_batch_limit(kind: ViewKind, projection: BrushProjection, symmetry: u8) -> usize {
+    if kind == ViewKind::V3d && projection != BrushProjection::Screen && symmetry > 0 {
+        crate::engine::MAX_STAMPS / 2
+    } else {
+        crate::engine::MAX_STAMPS
+    }
+}
+
 /// Turns screen stamps (with their flow) into what the stamp shader
 /// reads. The surface and UV projections find the surface under each
 /// stamp, sized so it covers what the brush circle covers on screen, plus
@@ -4928,7 +4968,10 @@ impl PainterApp {
     /// stroke direction `dir`) plus the brush's size, angle and position
     /// jitter, and pen pressure. Returns the stamp and its flow scale.
     fn make_stamp(&mut self, p: Vec2, dir: Option<Vec2>, pressure: f32) -> ([f32; 4], f32) {
-        let radius = self.brush.size * 0.5 * self.ppp;
+        // The renderer works in physical pixels. Keep the smallest dab at
+        // half a pixel so low pen pressure or size jitter cannot make it vanish
+        // between neighbouring samples.
+        let radius = (self.brush.size * 0.5 * self.ppp).max(0.5);
         let b = &mut self.brush;
         let mut rnd = || {
             b.rng ^= b.rng << 13;
@@ -4937,7 +4980,8 @@ impl PainterApp {
             b.rng as f32 / u32::MAX as f32
         };
         let (r1, r2, r3, r4) = (rnd(), rnd(), rnd(), rnd());
-        let scale = (1.0 - b.size_jitter * r1) * if b.pressure_size { pressure } else { 1.0 };
+        let raw_scale = (1.0 - b.size_jitter * r1) * if b.pressure_size { pressure } else { 1.0 };
+        let scale = raw_scale.max(0.5 / radius);
         let offset = Vec2::new(r2 - 0.5, r3 - 0.5) * 2.0 * b.scatter * radius;
         let mut angle = b.angle.to_radians() + (r4 - 0.5) * std::f32::consts::TAU * b.angle_jitter;
         if b.follow {
@@ -5276,100 +5320,123 @@ impl PainterApp {
 
     fn paint_stamps(&mut self, kind: ViewKind, raw: &[([f32; 4], f32)]) {
         let su = self.stamp_uniform(kind);
-        let stamps = match kind {
-            ViewKind::V3d => {
-                let [w, h] = self.views.view3d.size;
-                let radius = self.brush.size * 0.5 * self.ppp;
-                resolve_stamps(&self.mesh, &self.bvh, &self.cam, Vec2::new(w as f32, h as f32), self.brush.projection, self.brush.symmetry, radius, raw)
+        let projection = if kind == ViewKind::V3d { self.brush.projection } else { BrushProjection::Screen };
+        let symmetry = if kind == ViewKind::V3d { self.brush.symmetry } else { 0 };
+        let radius = (self.brush.size * 0.5 * self.ppp).max(0.5);
+        let batch_limit = raw_stamp_batch_limit(kind, projection, symmetry);
+
+        // Resolve in bounded batches. Surface/UV symmetry duplicates each raw
+        // stamp; passing 512 raw stamps straight through used to create 1024,
+        // after which Engine::stroke_step silently discarded the second half.
+        for raw_chunk in raw.chunks(batch_limit) {
+            let stamps = match kind {
+                ViewKind::V3d => {
+                    let [w, h] = self.views.view3d.size;
+                    resolve_stamps(
+                        &self.mesh,
+                        &self.bvh,
+                        &self.cam,
+                        Vec2::new(w as f32, h as f32),
+                        projection,
+                        symmetry,
+                        radius,
+                        raw_chunk,
+                    )
+                }
+                // The 2D view is the texture: stamps land where they are drawn.
+                ViewKind::V2d => resolve_stamps(&self.mesh, &self.bvh, &self.cam, Vec2::ONE, BrushProjection::Screen, 0, 0.0, raw_chunk),
+            };
+
+            let mut mat = self.brush.mat;
+            if let StrokeTarget::BakeFix(_) = self.target {
+                mat.rough = self.brush.fix_value;
             }
-            // The 2D view is the texture: stamps land where they are drawn.
-            ViewKind::V2d => resolve_stamps(&self.mesh, &self.bvh, &self.cam, Vec2::ONE, BrushProjection::Screen, 0, 0.0, raw),
-        };
-        let mut mat = self.brush.mat;
-        if let StrokeTarget::BakeFix(_) = self.target {
-            mat.rough = self.brush.fix_value;
+            let mode = match self.tool {
+                Tool::Clone | Tool::Smear => match self.clone_mode(kind, &stamps, self.tool == Tool::Smear) {
+                    Some(mode) => mode,
+                    None => continue,
+                },
+                _ => crate::engine::PaintMode::Paint,
+            };
+            let decal_allowed = matches!(self.tool, Tool::Paint | Tool::Path) && self.target == StrokeTarget::Content;
+            let stencil = self.stencil_for(kind).map(|mut stencil| {
+                stencil.colors &= decal_allowed;
+                stencil
+            });
+            let paint = BrushPaint {
+                mat,
+                mask_value: self.brush.mask_value,
+                opacity: self.brush.opacity,
+                erase: self.tool == Tool::Eraser,
+                grain: self.grain_params(),
+                mode,
+                stencil,
+            };
+            let region = match kind {
+                ViewKind::V3d => {
+                    let [w, h] = self.views.view3d.size;
+                    let size = Vec2::new(w as f32, h as f32);
+                    stroke_region(&self.mesh, &self.bvh, &self.cam, size, projection, symmetry, radius, &stamps)
+                }
+                ViewKind::V2d => {
+                    // The 2D view shows the texture: the stamps' own UV squares.
+                    let [w, h] = self.views.view2d.size;
+                    let center = Vec2::new(w as f32, h as f32) * 0.5;
+                    let zoom = self.cam2d.zoom.max(1.0);
+                    stamps.iter().fold(None, |acc, s| {
+                        let uv = (Vec2::new(s[0][0], s[0][1]) - center - self.cam2d.pan) / zoom + Vec2::splat(0.5);
+                        let r = radius * s[0][2] / zoom;
+                        Some(grow(acc, uv - Vec2::splat(r), uv + Vec2::splat(r)))
+                    })
+                }
+            };
+            self.engine.stroke_step(&stamps, su, self.views.view3d.depth_view(), &paint, region);
         }
-        let mode = match self.tool {
-            Tool::Clone | Tool::Smear => match self.clone_mode(kind, &stamps, self.tool == Tool::Smear) {
-                Some(mode) => mode,
-                None => return,
-            },
-            _ => crate::engine::PaintMode::Paint,
-        };
-        let decal_allowed = matches!(self.tool, Tool::Paint | Tool::Path) && self.target == StrokeTarget::Content;
-        let stencil = self.stencil_for(kind).map(|mut stencil| {
-            stencil.colors &= decal_allowed;
-            stencil
-        });
-        let paint = BrushPaint {
-            mat,
-            mask_value: self.brush.mask_value,
-            opacity: self.brush.opacity,
-            erase: self.tool == Tool::Eraser,
-            grain: self.grain_params(),
-            mode,
-            stencil,
-        };
-        let region = match kind {
-            ViewKind::V3d => {
-                let [w, h] = self.views.view3d.size;
-                let radius = self.brush.size * 0.5 * self.ppp;
-                let size = Vec2::new(w as f32, h as f32);
-                stroke_region(&self.mesh, &self.bvh, &self.cam, size, self.brush.projection, self.brush.symmetry, radius, &stamps)
-            }
-            ViewKind::V2d => {
-                // The 2D view shows the texture: the stamps' own UV squares.
-                let [w, h] = self.views.view2d.size;
-                let center = Vec2::new(w as f32, h as f32) * 0.5;
-                let zoom = self.cam2d.zoom.max(1.0);
-                let radius = self.brush.size * 0.5 * self.ppp;
-                stamps.iter().fold(None, |acc, s| {
-                    let uv = (Vec2::new(s[0][0], s[0][1]) - center - self.cam2d.pan) / zoom + Vec2::splat(0.5);
-                    let r = radius * s[0][2] / zoom;
-                    Some(grow(acc, uv - Vec2::splat(r), uv + Vec2::splat(r)))
-                })
-            }
-        };
-        self.engine.stroke_step(&stamps, su, self.views.view3d.depth_view(), &paint, region);
     }
 
     fn continue_stroke(&mut self, at: Vec2) {
-        let Some(s) = &mut self.stroke else { return };
-        // Stabilizer: the brush follows the cursor on a string, only moving
-        // once the cursor pulls the string tight.
-        let string = self.brush.stabilize * self.ppp;
-        let pull = at - s.lazy;
-        if pull.length() > string {
-            s.lazy += pull * (1.0 - string / pull.length());
-        }
-        let at = s.lazy;
+        let ppp = self.ppp;
+        let radius = (self.brush.size * 0.5 * ppp).max(0.5);
+        let spacing = self.brush.spacing;
+        let pressure_size = self.brush.pressure_size;
+        let minimum_jitter_scale = (1.0 - self.brush.size_jitter).clamp(0.0, 1.0);
         let pressure = self.pressure;
-        let radius = self.brush.size * 0.5 * self.ppp * if self.brush.pressure_size { pressure.max(0.1) } else { 1.0 };
-        let mut step = (self.brush.spacing * radius * 2.0).max(1.0);
-        let delta = at - s.last;
-        let dist = delta.length();
-        if dist < step {
-            return;
+
+        let (kind, dir, points) = {
+            let Some(s) = &mut self.stroke else { return };
+            // Stabilizer: the brush follows the cursor on a string, only moving
+            // once the cursor pulls the string tight.
+            let string = self.brush.stabilize * ppp;
+            let pull = at - s.lazy;
+            if pull.length() > string {
+                s.lazy += pull * (1.0 - string / pull.length());
+            }
+            let at = s.lazy;
+            let pressure_scale = if pressure_size { s.pressure.min(pressure).max(0.02) } else { 1.0 };
+            // Sample against the smallest dab this segment can produce, not
+            // just the current pressure at its end. This prevents gaps while
+            // pressure or size jitter changes between stamps.
+            let minimum_radius = (radius * pressure_scale * minimum_jitter_scale).max(0.5);
+            let step = (spacing * minimum_radius * 2.0).max(0.25);
+            let delta = at - s.last;
+            let dist = delta.length();
+            if !dist.is_finite() || dist < step {
+                return;
+            }
+            let dir = delta / dist;
+            let (points, last, last_pressure) = sample_stroke_segment(s.last, at, s.pressure, pressure, step);
+            s.last = last;
+            s.pressure = last_pressure;
+            (s.view, dir, points)
+        };
+
+        // Never enlarge spacing to satisfy the GPU's per-draw limit. Split
+        // the samples into batches instead; paint_stamps also accounts for
+        // symmetry expanding one raw stamp into two resolved stamps.
+        for chunk in points.chunks(crate::engine::MAX_STAMPS) {
+            let stamps: Vec<([f32; 4], f32)> = chunk.iter().map(|(p, pr)| self.make_stamp(*p, Some(dir), *pr)).collect();
+            self.paint_stamps(kind, &stamps);
         }
-        // Keep each frame's stamp list bounded on very fast strokes.
-        let max = crate::engine::MAX_STAMPS as f32;
-        if dist / step > max {
-            step = dist / max;
-        }
-        let dir = delta / dist;
-        let mut points = Vec::new();
-        let mut travelled = step;
-        let p0 = s.pressure;
-        while travelled <= dist {
-            // Pressure eases from the last stamp's to the current one.
-            points.push((s.last + dir * travelled, p0 + (pressure - p0) * travelled / dist));
-            travelled += step;
-        }
-        s.last += dir * (travelled - step);
-        s.pressure = points.last().map_or(p0, |p| p.1);
-        let kind = s.view;
-        let stamps: Vec<([f32; 4], f32)> = points.into_iter().map(|(p, pr)| self.make_stamp(p, Some(dir), pr)).collect();
-        self.paint_stamps(kind, &stamps);
     }
 
     fn end_stroke(&mut self) {
@@ -5389,11 +5456,12 @@ impl PainterApp {
     }
 
     fn view_input(&mut self, ui: &egui::Ui, kind: ViewKind, rect: Rect, resp: &egui::Response) {
-        let (hover, pressed, down, mods, delta, scroll, x_down, z_down) = ui.input(|i| {
+        let (hover, pressed, down, released, mods, delta, scroll, x_down, z_down) = ui.input(|i| {
             (
                 i.pointer.hover_pos(),
                 i.pointer.primary_pressed(),
                 i.pointer.primary_down(),
+                i.pointer.button_released(egui::PointerButton::Primary),
                 i.modifiers,
                 i.pointer.delta(),
                 i.smooth_scroll_delta.y,
@@ -5602,6 +5670,10 @@ impl PainterApp {
                     None => self.try_begin_stroke(kind, local(p)),
                 }
             } else if down && self.stroke.as_ref().is_some_and(|s| s.view == kind) {
+                self.continue_stroke(local(p));
+            } else if released && self.stroke.as_ref().is_some_and(|s| s.view == kind) {
+                // The final pointer position can arrive on the release frame.
+                // Consume it before views_end_frame closes the stroke.
                 self.continue_stroke(local(p));
             }
         }
@@ -5962,5 +6034,46 @@ impl eframe::App for PainterApp {
         }
         let ms = start.elapsed().as_secs_f32() * 1000.0;
         self.frame_ms = self.frame_ms * 0.9 + ms * 0.1;
+    }
+}
+
+
+#[cfg(test)]
+mod brush_stroke_sampling_tests {
+    use super::*;
+
+    #[test]
+    fn long_segments_keep_the_requested_spacing_past_the_gpu_batch_limit() {
+        let step = 0.25;
+        let (samples, last, pressure) =
+            sample_stroke_segment(Vec2::ZERO, Vec2::new(2048.0, 0.0), 0.2, 0.8, step);
+
+        assert!(samples.len() > crate::engine::MAX_STAMPS);
+        for pair in samples.windows(2) {
+            assert!((pair[0].0.distance(pair[1].0) - step).abs() < 1e-4);
+        }
+        assert!((last.x - samples.last().unwrap().0.x).abs() < 1e-4);
+        assert!((pressure - 0.8).abs() < 1e-4);
+    }
+
+    #[test]
+    fn sample_pressure_is_interpolated_along_the_segment() {
+        let (samples, _, _) =
+            sample_stroke_segment(Vec2::ZERO, Vec2::new(10.0, 0.0), 0.2, 1.0, 2.5);
+
+        assert_eq!(samples.len(), 4);
+        assert!((samples[0].1 - 0.4).abs() < 1e-5);
+        assert!((samples[1].1 - 0.6).abs() < 1e-5);
+        assert!((samples[2].1 - 0.8).abs() < 1e-5);
+        assert!((samples[3].1 - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn symmetry_batches_cannot_overflow_the_resolved_stamp_buffer() {
+        let limit = crate::engine::MAX_STAMPS;
+        assert_eq!(raw_stamp_batch_limit(ViewKind::V3d, BrushProjection::Surface, 1), limit / 2);
+        assert_eq!(raw_stamp_batch_limit(ViewKind::V3d, BrushProjection::Uv, 3), limit / 2);
+        assert_eq!(raw_stamp_batch_limit(ViewKind::V3d, BrushProjection::Screen, 1), limit);
+        assert_eq!(raw_stamp_batch_limit(ViewKind::V2d, BrushProjection::Surface, 1), limit);
     }
 }
