@@ -259,6 +259,23 @@ impl PainterApp {
             );
 
             ui.add_space(14.0);
+            section(ui, "Texture Sets / Material Geometry");
+            if self.mesh.sets.len() > 1 {
+                ui.label(
+                    egui::RichText::new("Show or hide each material-assigned part of the mesh. Hidden texture sets are excluded from the 3D view and painting.")
+                        .small()
+                        .color(theme::TEXT_DIM),
+                );
+                self.texture_set_list(ui);
+            } else {
+                ui.label(
+                    egui::RichText::new("This mesh has one texture set. Import a mesh with multiple material assignments to toggle geometry by texture set.")
+                        .small()
+                        .color(theme::TEXT_DIM),
+                );
+            }
+
+            ui.add_space(14.0);
             section(ui, "Mesh Parts / Objects");
             let object_count = self.mesh.objects.len();
             if object_count == 0 || self.mesh.tri_object.len() != self.mesh.triangle_count() {
