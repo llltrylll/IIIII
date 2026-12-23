@@ -4677,7 +4677,9 @@ impl Engine {
         let mut encoder = device.create_command_encoder(&Default::default());
         let before = self.encode_lazy_stroke_start(&mut encoder);
         self.ensure_stroke_target();
-        if matches!(mode, PaintMode::Smear(_)) {
+        // The lazy start already copied the untouched target into the snapshot.
+        // Later Smear batches rebase from the most recently painted target.
+        if matches!(mode, PaintMode::Smear(_)) && before.is_none() {
             self.encode_rebase(&mut encoder);
         }
         let stamp_attachments = [gpu::color_attachment(&self.stroke.view, wgpu::LoadOp::Load)];
