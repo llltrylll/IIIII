@@ -1798,9 +1798,11 @@ impl PainterApp {
 
         let old_name = self.mesh.name.clone();
         let old_triangles = self.mesh.triangle_count();
+        let old_set_count = self.mesh.sets.len();
         let new_name = mesh.name.clone();
         let new_triangles = mesh.triangle_count();
         let set_count = mesh.sets.len();
+        let added_sets = set_count.saturating_sub(old_set_count);
 
         // A cage is tied to the old vertex topology. Do not use it to bake
         // the replacement, even when the new mesh happens to have the same
@@ -1818,8 +1820,13 @@ impl PainterApp {
                 } else {
                     "Re-bake mesh maps before using mesh-map generators."
                 };
+                let added_note = if added_sets == 0 {
+                    String::new()
+                } else {
+                    format!(" {added_sets} new texture set(s) start with an empty paint layer.")
+                };
                 self.status = format!(
-                    "Updated model '{old_name}' → '{new_name}' ({old_triangles} → {new_triangles} triangles, {set_count} texture sets). Layer stacks and paint textures were preserved. {bake_status} Paint alignment depends on the UV layout remaining compatible."
+                    "Updated model '{old_name}' → '{new_name}' ({old_triangles} → {new_triangles} triangles, {set_count} texture sets). Existing layer stacks and paint textures were preserved. {bake_status}{added_note} Paint alignment depends on the UV layout remaining compatible."
                 );
             }
             Err(e) => {
