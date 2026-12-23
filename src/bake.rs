@@ -1987,6 +1987,9 @@ const TILE: u32 = 256;
 /// Mid-sized OpenGL dispatches balance viewport responsiveness with per-dispatch overhead.
 const GL_TILE: u32 = 128;
 const GL_MAX_IN_FLIGHT: usize = 2;
+/// Shared integrated GPUs get one dispatch per UI frame; queue depth alone
+/// still lets two expensive tiles monopolize the adapter during a bake.
+const GL_MAX_TILES_PER_PUMP: usize = 1;
 /// Custom-map tiles are smaller: a flow walk traces hundreds of rays a texel.
 const CUSTOM_TILE: u32 = 128;
 const MAX_IN_FLIGHT: usize = 3;
@@ -2755,9 +2758,15 @@ impl GpuBaker {
         // tiles recover throughput without returning to three 256² dispatches.
         // Vulkan retains 256² tiles and its wider queue for throughput.
         let max_in_flight = if self.is_gl { GL_MAX_IN_FLIGHT } else { MAX_IN_FLIGHT };
+        let max_tiles_per_pump = if self.is_gl { GL_MAX_TILES_PER_PUMP } else { MAX_IN_FLIGHT };
         let tile_size = if self.is_gl { GL_TILE } else { TILE };
-        while run.next_tile < run.tiles.len() && run.in_flight.load(Ordering::Acquire) < max_in_flight {
+        let mut submitted = 0usize;
+        while run.next_tile < run.tiles.len()
+            && run.in_flight.load(Ordering::Acquire) < max_in_flight
+            && submitted < max_tiles_per_pump
+        {
             let [x, y, pass] = run.tiles[run.next_tile];
+            submitted += 1;
             run.next_tile += 1;
             let mut u = run.uniform;
             u.e = [x as f32, y as f32, 0.0, run.next_tile as f32];
