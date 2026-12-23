@@ -116,9 +116,10 @@ pub fn key_with_occluders(mesh: &Mesh, settings: &BakeSettings, res: u32, set: u
         h.word(((s.tris.start as u64) << 32) | s.tris.end as u64);
     }
     h.str(&format!("{settings:?}"));
-    let occluder_len = occluders.iter().rposition(|&enabled| !enabled).map_or(0, |last| last + 1);
+    let relevant_occluders = occluders.iter().take(mesh.sets.len()).copied().collect::<Vec<_>>();
+    let occluder_len = relevant_occluders.iter().rposition(|&enabled| !enabled).map_or(0, |last| last + 1);
     h.word(occluder_len as u64);
-    for (i, &enabled) in occluders.iter().take(occluder_len).enumerate() {
+    for (i, &enabled) in relevant_occluders.iter().take(occluder_len).enumerate() {
         h.word(((i as u64) << 1) | u64::from(enabled));
     }
     file_stamp(&mut h, &settings.high_poly);
@@ -324,7 +325,10 @@ mod tests {
         assert_ne!(k, key(&ball, &s, 1024, 0));
         assert_ne!(k, key(&Primitive::Sphere.build(), &s, 2048, 0));
         assert_eq!(k, key_with_occluders(&ball, &s, 2048, 0, &[true, true]));
-        assert_ne!(k, key_with_occluders(&ball, &s, 2048, 0, &[true, false]));
+        assert_eq!(k, key_with_occluders(&ball, &s, 2048, 0, &[true, false]), "flags outside this mesh are ignored");
+        let multi = crate::mesh::set_tests::split_plane();
+        let multi_key = key(&multi, &s, 2048, 0);
+        assert_ne!(multi_key, key_with_occluders(&multi, &s, 2048, 0, &[true, false]));
         let mut s2 = s.clone();
         s2.ao_distance += 0.01;
         assert_ne!(k, key(&ball, &s2, 2048, 0));
