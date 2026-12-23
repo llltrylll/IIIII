@@ -389,6 +389,7 @@ enum Action {
     Exit,
     ChangeMesh(Primitive),
     ImportMesh,
+    UpdateModel,
     Undo,
     Redo,
     AddPaint,
@@ -2672,6 +2673,35 @@ impl PainterApp {
         self.load_mesh_sized_with_bvh(mesh, bvh, ctx, sizes, true);
     }
 
+    fn update_model(&mut self, mesh: Mesh, ctx: &egui::Context) {
+        if let Err(error) = self.mesh.validate_paint_preserving_update(&mesh) {
+            self.status = format!("Model update cancelled: {error}");
+            return;
+        }
+        let old_objects = self.mesh.objects.clone();
+        let old_hidden = self.hidden_objects.clone();
+        let old_occlusion = self.occluding_objects.clone();
+        let old_name = self.mesh.name.clone();
+        let new_name = mesh.name.clone();
+        let old_names: Vec<String> = self.mesh.sets.iter().map(|set| set.name.clone()).collect();
+        let new_set_count = mesh.sets.len();
+        let bvh = Arc::new(Bvh::from_mesh(&mesh));
+        self.load_mesh_sized_with_bvh(mesh, bvh, ctx, &[], false);
+        self.hidden_objects = self.mesh.objects.iter().map(|name| {
+            old_objects.iter().position(|old| old == name).and_then(|i| old_hidden.get(i).copied()).unwrap_or(false)
+        }).collect();
+        self.occluding_objects = self.mesh.objects.iter().map(|name| {
+            old_objects.iter().position(|old| old == name).and_then(|i| old_occlusion.get(i).copied()).unwrap_or(true)
+        }).collect();
+        self.rebuild_visible_bvh();
+        self.status = format!(
+            "Updated model '{old_name}' → '{new_name}'. Existing paint and layer stacks were preserved by material name and verified UV layout; {new_set_count} material sets are present. New sets start empty."
+        );
+        if new_set_count > old_names.len() {
+            self.status.push_str(" Use Update lighting to bake maps for the updated geometry.");
+        }
+    }
+
     fn load_mesh_sized_with_bvh(&mut self, mesh: Mesh, bvh: Arc<Bvh>, ctx: &egui::Context, sizes: &[u32], start_auto_bake: bool) {
         if self.stroke.is_some() {
             return;
@@ -2775,6 +2805,14 @@ impl PainterApp {
                     if let Some(path) = rfd::FileDialog::new().add_filter("Mesh (FBX, OBJ)", &crate::import::EXTENSIONS).pick_file() {
                         match Mesh::load_file(&path) {
                             Ok(mesh) => self.load_mesh(mesh, ctx),
+                            Err(e) => self.status = e,
+                        }
+                    }
+                }
+                Action::UpdateModel => {
+                    if let Some(path) = rfd::FileDialog::new().add_filter("Mesh (FBX, OBJ)", &crate::import::EXTENSIONS).pick_file() {
+                        match Mesh::load_file(&path) {
+                            Ok(mesh) => self.update_model(mesh, ctx),
                             Err(e) => self.status = e,
                         }
                     }
@@ -4126,6 +4164,13 @@ impl PainterApp {
                 });
                 if ui.button(theme::with_icon(icons::CUBE, "Import mesh (FBX, OBJ)…")).clicked() {
                     self.pending.push(Action::ImportMesh);
+                    ui.close();
+                }
+                if ui.button(theme::with_icon(icons::REFRESH_CW, "Update model (keep painting)…"))
+                    .on_hover_text("Replace the geometry while preserving existing paint. Existing material names and exact UV triangle layouts must remain unchanged; new material sets are allowed.")
+                    .clicked()
+                {
+                    self.pending.push(Action::UpdateModel);
                     ui.close();
                 }
                 let spp = ui
