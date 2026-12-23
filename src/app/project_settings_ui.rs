@@ -287,9 +287,12 @@ impl PainterApp {
                     }
                 });
 
+                self.occluding_objects.resize(object_count, true);
                 let mut toggle_object = None;
+                let mut toggle_occlusion = None;
                 for (index, name) in self.mesh.objects.iter().enumerate() {
                     let hidden = self.hidden_objects[index];
+                    let occludes = self.occluding_objects[index];
                     let (rect, response) =
                         ui.allocate_exact_size(vec2(ui.available_width(), 25.0), Sense::hover());
                     if response.hovered() {
@@ -306,6 +309,29 @@ impl PainterApp {
                     // Keep the hit target alive while the cursor enters it. If the
                     // button is created only while the row is hovered, its own hover
                     // state can make the row response false and remove the button.
+                    let sun_rect = Rect::from_min_size(
+                        pos2(rect.right() - 54.0, rect.top() + 1.0),
+                        vec2(25.0, 23.0),
+                    );
+                    let sun_id = ui.scope_id().with(("project_mesh_object_occlusion", index));
+                    let sun = ui.interact(sun_rect, sun_id, Sense::click());
+                    if sun.hovered() {
+                        ui.painter().rect_filled(sun_rect, 3.0, Color32::from_gray(58));
+                    }
+                    ui.painter().text(
+                        sun_rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        icons::SUN,
+                        egui::FontId::proportional(15.0),
+                        if occludes { theme::TEXT } else { theme::TEXT_DIM },
+                    );
+                    if sun.on_hover_text(if occludes {
+                        "Included in bake lighting: this object can block AO, thickness, and sky rays. Click to exclude it."
+                    } else {
+                        "Excluded from bake lighting: this object will not block AO, thickness, or sky rays. It still receives its own maps."
+                    }).clicked() {
+                        toggle_occlusion = Some((index, !occludes));
+                    }
                     let eye_rect = Rect::from_min_size(
                         pos2(rect.right() - 27.0, rect.top() + 1.0),
                         vec2(25.0, 23.0),
@@ -329,6 +355,18 @@ impl PainterApp {
                 }
                 if let Some((index, hidden)) = toggle_object {
                     self.set_object_hidden(index, hidden);
+                }
+                if let Some((index, enabled)) = toggle_occlusion {
+                    self.occluding_objects[index] = enabled;
+                    self.project_settings_serial = self.project_settings_serial.wrapping_add(1);
+                    self.status = format!(
+                        "Bake occlusion {} for '{}'. Click Update lighting to recalculate the mesh maps.",
+                        if enabled { "enabled" } else { "disabled" },
+                        self.mesh.objects[index]
+                    );
+                }
+                if ui.button("Update lighting").on_hover_text("Rebake mesh maps for every texture set using the current object visibility and occlusion settings.").clicked() {
+                    self.pending.push(Action::BakeAll);
                 }
             }
 
