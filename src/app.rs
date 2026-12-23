@@ -1287,6 +1287,17 @@ fn sample_stroke_segment(
     (samples, last, last_pressure)
 }
 
+/// Offset behind the brush for a smear sample. Long discontinuities are
+/// treated as UV seams or missed geometry, not as a drag across the texture.
+fn smear_source_offset(last_uv: Option<Vec2>, current_uv: Vec2, radius_uv: f32) -> Vec2 {
+    let movement = last_uv.map_or(Vec2::ZERO, |last| current_uv - last);
+    if movement.length() > radius_uv.max(1e-6) * 3.0 {
+        Vec2::ZERO
+    } else {
+        -movement
+    }
+}
+
 /// Surface and UV projections add a second CPU-resolved stamp for symmetry.
 /// Screen symmetry is max-combined in the shader and does not expand the buffer.
 fn raw_stamp_batch_limit(kind: ViewKind, projection: BrushProjection, symmetry: u8) -> usize {
@@ -5936,14 +5947,9 @@ impl PainterApp {
                 (uv, self.brush.size * 0.5 * self.ppp * stamp[0][2] / zoom)
             }
         };
-        let movement = self.smear_last_uv.map_or(Vec2::ZERO, |last| uv - last);
+        let offset = smear_source_offset(self.smear_last_uv, uv, radius);
         self.smear_last_uv = Some(uv);
-        let movement = if movement.length() > radius.max(1e-6) * 3.0 {
-            Vec2::ZERO
-        } else {
-            movement
-        };
-        Some(crate::engine::PaintMode::Smear((-movement).to_array()))
+        Some(crate::engine::PaintMode::Smear(offset.to_array()))
     }
 
     fn paint_stamps(&mut self, kind: ViewKind, raw: &[([f32; 4], f32)]) {
@@ -6724,6 +6730,19 @@ mod brush_stroke_sampling_tests {
             sample_stroke_segment(last, Vec2::new(2.0, 0.0), pressure, 0.8, 0.5);
         assert_eq!(second.len(), 2);
         assert!((first.last().unwrap().0.distance(second[0].0) - 0.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn smear_samples_from_behind_the_brush_movement() {
+        let offset = smear_source_offset(Some(Vec2::new(0.10, 0.20)), Vec2::new(0.13, 0.24), 0.1);
+        assert!((offset.x + 0.03).abs() < 1e-6);
+        assert!((offset.y + 0.04).abs() < 1e-6);
+    }
+
+    #[test]
+    fn smear_resets_source_offset_after_a_uv_seam_jump() {
+        let offset = smear_source_offset(Some(Vec2::new(0.1, 0.2)), Vec2::new(0.8, 0.2), 0.05);
+        assert_eq!(offset, Vec2::ZERO);
     }
 
     #[test]
