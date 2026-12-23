@@ -202,6 +202,9 @@ impl PainterApp {
             };
             e.set_bounds(bounds);
             e.set_triangles(range, gpu_mesh);
+            // Baked maps describe the previous geometry; keep UV-space layer
+            // textures, but require a fresh bake for the replacement mesh.
+            e.clear_maps();
         }
         for d in &mut self.graphs.docs {
             d.dirty = true;
