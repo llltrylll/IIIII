@@ -173,7 +173,7 @@ fn project_uv(
             let sample_depth = lin_depth(textureLoad(depth_map, sp, i32(sample)));
             if (abs(surface_linear - sample_depth) <= epsilon) {
                 visible_samples += 1u;
-            } else if (sample_depth < surface_linear - epsilon {
+            } else if (sample_depth < surface_linear - epsilon) {
                 foreground_samples += 1u;
             }
         }
