@@ -5910,6 +5910,15 @@ impl PainterApp {
     }
 
     fn paint_stamps(&mut self, kind: ViewKind, raw: &[([f32; 4], f32)]) {
+        let projection = if kind == ViewKind::V3d { self.brush.projection } else { BrushProjection::Screen };
+        let symmetry = if kind == ViewKind::V3d { self.brush.symmetry } else { 0 };
+        let batch_limit = raw_stamp_batch_limit(kind, projection, symmetry);
+        for chunk in raw.chunks(batch_limit) {
+            self.paint_stamps_batch(kind, chunk);
+        }
+    }
+
+    fn paint_stamps_batch(&mut self, kind: ViewKind, raw: &[([f32; 4], f32)]) {
         if kind == ViewKind::V3d {
             self.record_diagnostic_ray_samples(raw);
         }
