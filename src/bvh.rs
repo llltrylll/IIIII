@@ -180,6 +180,9 @@ impl Bvh {
 
     fn build_bounds(bounds: Vec<TriangleBounds>) -> (Vec<Node>, Vec<u32>) {
         let n = bounds.len();
+        if n == 0 {
+            return (Vec::new(), Vec::new());
+        }
         let mut order: Vec<u32> = (0..n as u32).collect();
         let mut nodes = Vec::with_capacity(2 * n / MAX_LEAF as usize + 1);
         nodes.push(Node { min: Vec3::ZERO, max: Vec3::ZERO, first: 0, count: n as u32 });
@@ -319,6 +322,9 @@ impl Bvh {
     /// Calls `each` with every triangle whose bounds pass `overlaps` (given
     /// min and max corners), skipping subtrees whose bounds fail it.
     pub fn query(&self, overlaps: impl Fn(Vec3, Vec3) -> bool, mut each: impl FnMut(u32)) {
+        if self.nodes.is_empty() {
+            return;
+        }
         let mut stack = TraversalStack::root(0);
         while let Some(ni) = stack.pop() {
             let node = &self.nodes[ni as usize];
@@ -356,6 +362,9 @@ impl Bvh {
         d: Vec3,
         triangles: Option<&std::ops::Range<u32>>,
     ) -> Option<Hit> {
+        if self.nodes.is_empty() {
+            return None;
+        }
         let inv = d.recip();
         let mut tmax = f32::MAX;
         let mut best = None;
@@ -454,6 +463,20 @@ mod tests {
         assert_eq!(from_mesh.order, expected.order);
         assert_eq!(from_mesh.tris, expected.tris);
         assert_eq!(from_mesh.nodes.len(), expected.nodes.len());
+    }
+
+    #[test]
+    fn hiding_every_object_produces_a_safe_empty_bvh() {
+        let mesh = Primitive::RoundedCube.build();
+        let empty = Bvh::from_mesh_where(&mesh, |_| false);
+
+        assert!(empty.nodes.is_empty());
+        assert!(empty.order.is_empty());
+        assert!(empty.raycast(Vec3::new(0.0, 0.0, 5.0), Vec3::NEG_Z).is_none());
+
+        let mut visited = Vec::new();
+        empty.query(|_, _| true, |triangle| visited.push(triangle));
+        assert!(visited.is_empty());
     }
 
     #[test]

@@ -2190,6 +2190,17 @@ mod object_visibility_index_tests {
     }
 
     #[test]
+    fn a_single_imported_object_can_be_fully_hidden() {
+        let indices = [0, 1, 2, 3, 4, 5];
+        let owners = [0, 0];
+        let ranges = [0..2];
+        let (packed, draw_ranges) =
+            filter_indices_by_object(&indices, &owners, &ranges, 3, &[true]);
+        assert!(packed.is_empty());
+        assert_eq!(draw_ranges, vec![0..0]);
+    }
+
+    #[test]
     fn unowned_edges_remain_visible_while_hidden_object_edges_are_removed() {
         let indices = [0, 1, 2, 3, 4, 5];
         let owners = [0, 1, u32::MAX];

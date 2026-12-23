@@ -422,10 +422,6 @@ impl PainterApp {
         if object >= n || self.hidden_objects[object] == hidden {
             return;
         }
-        if hidden && self.hidden_objects.iter().filter(|value| !**value).count() <= 1 {
-            self.status = "At least one mesh object must remain visible.".into();
-            return;
-        }
         self.hidden_objects[object] = hidden;
         self.rebuild_visible_bvh();
         // Rebuild the key-light shadow map and depth passes as soon as object visibility changes.

@@ -231,6 +231,15 @@ impl RayTracer {
 
     /// Uploads the paintable mesh with its BVH (built once per mesh load).
     pub fn set_mesh(&mut self, device: &wgpu::Device, mesh: &Mesh, bvh: &Bvh) {
+        if bvh.order.is_empty() {
+            self.scene = None;
+            self.copies = None;
+            self.egui_id = None;
+            self.samples = 0;
+            self.shown_post = None;
+            self.key.clear();
+            return;
+        }
         let mut tri_pos = Vec::with_capacity(bvh.order.len() * 3);
         let mut tri_nrm = Vec::with_capacity(bvh.order.len() * 3);
         let mut tri_uv = Vec::with_capacity(bvh.order.len() * 3);
