@@ -99,6 +99,13 @@ fn file_stamp(h: &mut Hasher, path: &Option<PathBuf>) {
 /// The key of baking texture set `set` of `mesh` with `settings` at `res`
 /// (already clamped to the bake limit).
 pub fn key(mesh: &Mesh, settings: &BakeSettings, res: u32, set: usize) -> Key {
+    key_with_occluders(mesh, settings, res, set, &[])
+}
+
+/// As `key`, with the low-poly texture sets that participate in occlusion.
+/// Trailing enabled entries are equivalent to the default and are omitted so
+/// existing cache keys remain valid when every part is enabled.
+pub fn key_with_occluders(mesh: &Mesh, settings: &BakeSettings, res: u32, set: usize, occluders: &[bool]) -> Key {
     let mut h = Hasher::new();
     h.word(FORMAT_VERSION as u64);
     h.word(code_fingerprint());
@@ -109,6 +116,11 @@ pub fn key(mesh: &Mesh, settings: &BakeSettings, res: u32, set: usize) -> Key {
         h.word(((s.tris.start as u64) << 32) | s.tris.end as u64);
     }
     h.str(&format!("{settings:?}"));
+    let occluder_len = occluders.iter().rposition(|&enabled| !enabled).map_or(0, |last| last + 1);
+    h.word(occluder_len as u64);
+    for (i, &enabled) in occluders.iter().take(occluder_len).enumerate() {
+        h.word(((i as u64) << 1) | u64::from(enabled));
+    }
     file_stamp(&mut h, &settings.high_poly);
     file_stamp(&mut h, &settings.cage);
     h.bytes(bytemuck::cast_slice(&mesh.vertices));
@@ -311,6 +323,8 @@ mod tests {
         assert_eq!(k, key(&ball, &s, 2048, 0), "the key is deterministic");
         assert_ne!(k, key(&ball, &s, 1024, 0));
         assert_ne!(k, key(&Primitive::Sphere.build(), &s, 2048, 0));
+        assert_eq!(k, key_with_occluders(&ball, &s, 2048, 0, &[true, true]));
+        assert_ne!(k, key_with_occluders(&ball, &s, 2048, 0, &[true, false]));
         let mut s2 = s.clone();
         s2.ao_distance += 0.01;
         assert_ne!(k, key(&ball, &s2, 2048, 0));
