@@ -1285,7 +1285,7 @@ fn sample_stroke_segment(
 
 /// Surface and UV symmetry add a mirrored stamp for every input stamp.
 fn raw_stamp_batch_limit(kind: ViewKind, projection: BrushProjection, symmetry: u8) -> usize {
-    if kind == ViewKind::V3d && projection != BrushProjection::Screen && symmetry > 0 {
+    if kind == ViewKind::V3d && symmetry > 0 {
         crate::engine::MAX_STAMPS / 2
     } else {
         crate::engine::MAX_STAMPS
@@ -1427,6 +1427,27 @@ fn resolve_stamps_into(
         let mut st: Stamp = [s, [0.0; 4], [0.0; 4], [0.0; 4], [0.0, 0.0, flow, 0.0]];
         if projection == BrushProjection::Screen {
             out.push(st);
+            if symmetry > 0 {
+                // Resolve Screen symmetry on the CPU as an explicit mirrored
+                // screen stamp. This uses the mesh's normalized center and does
+                // not depend on a second mirror transform in the fragment shader.
+                let (o, d) = cam.ray(Vec2::new(s[0], s[1]), size);
+                if let Some(hit) = bvh.raycast_range(o, d, &triangle_range) {
+                    let mut flip = Vec3::ONE;
+                    flip[symmetry as usize - 1] = -1.0;
+                    let mirrored = hit.pos * flip;
+                    let clip = cam.view_proj(size.x / size.y.max(1.0)) * mirrored.extend(1.0);
+                    if clip.w.is_finite() && clip.w > 1e-5 {
+                        let ndc = clip.truncate() / clip.w;
+                        if ndc.is_finite() {
+                            let mut mirror_stamp = st;
+                            mirror_stamp[0][0] = (ndc.x * 0.5 + 0.5) * size.x;
+                            mirror_stamp[0][1] = (0.5 - ndc.y * 0.5) * size.y;
+                            out.push(mirror_stamp);
+                        }
+                    }
+                }
+            }
             continue;
         }
         let (o, d) = cam.ray(Vec2::new(s[0], s[1]), size);
@@ -5372,7 +5393,9 @@ impl PainterApp {
 
     fn stamp_uniform(&self, kind: ViewKind) -> StampUniform {
         let ppp_radius = self.brush.size * 0.5 * self.ppp;
-        let brush = [ppp_radius.max(0.5), self.brush.hardness.min(0.99), self.brush.flow, self.brush.symmetry as f32];
+        // Symmetry is resolved into explicit stamp positions on the CPU for all
+    // projections, preventing a GPU mirror pass from being clipped or doubled.
+    let brush = [ppp_radius.max(0.5), self.brush.hardness.min(0.99), self.brush.flow, 0.0];
         // Screen painting linearizes the viewport depth buffer with this
         // same near/far pair. Keep it in lockstep with the camera projection,
         // especially now that orbit distance can exceed the old fixed range.
