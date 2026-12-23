@@ -4518,6 +4518,7 @@ impl Engine {
     }
 
     /// Same paint path, with optional GPU timestamps for F6.
+    #[allow(dead_code)] // Retained as paint-only wrappers for tests and compatibility.
     pub fn stroke_step_profiled(
         &mut self,
         stamps: &[Stamp],
@@ -4531,6 +4532,7 @@ impl Engine {
 
     /// Screen projection using only triangles that can overlap the stamp's
     /// screen-space bounds. Their vertex indices were collected from the mesh BVH.
+    #[allow(dead_code)] // Retained as paint-only wrappers for tests and compatibility.
     pub fn stroke_step_screen_culled(
         &mut self,
         mesh: &GpuMesh,
@@ -4545,6 +4547,7 @@ impl Engine {
     }
 
     /// Profiled version of culling-aware per-triangle screen projection.
+    #[allow(dead_code)] // Retained as paint-only wrappers for tests and compatibility.
     pub fn stroke_step_screen_culled_profiled(
         &mut self,
         mesh: &GpuMesh,
