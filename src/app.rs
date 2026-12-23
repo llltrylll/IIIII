@@ -1800,6 +1800,11 @@ impl PainterApp {
         let new_triangles = mesh.triangle_count();
         let set_count = mesh.sets.len();
 
+        // A cage is tied to the old vertex topology. Do not use it to bake
+        // the replacement, even when the new mesh happens to have the same
+        // vertex count. Restore it only if the replacement itself fails.
+        let old_cage = self.bake_settings.cage.take();
+        let old_cage_paint = self.bake_settings.cage_paint.take();
         match self.load_mesh_sized(mesh, ctx, &[]) {
             Ok(()) => {
                 // Geometry replacement is not a layer edit, but it must still
@@ -1815,7 +1820,11 @@ impl PainterApp {
                     "Updated model '{old_name}' → '{new_name}' ({old_triangles} → {new_triangles} triangles, {set_count} texture sets). Layer stacks and paint textures were preserved. {bake_status} Paint alignment depends on the UV layout remaining compatible."
                 );
             }
-            Err(e) => self.status = e,
+            Err(e) => {
+                self.bake_settings.cage = old_cage;
+                self.bake_settings.cage_paint = old_cage_paint;
+                self.status = e;
+            }
         }
     }
 
