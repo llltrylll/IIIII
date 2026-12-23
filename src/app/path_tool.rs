@@ -342,9 +342,10 @@ impl PainterApp {
             "{:?}",
             (
                 (b.size, b.spacing, b.hardness, b.flow, b.opacity, b.angle, b.tip, b.mat, b.mask_value, b.projection, b.follow),
-                (b.angle_jitter, b.size_jitter, b.scatter, b.grain, b.grain_scale, b.grain_strength, b.grain_invert),
+                (b.angle_jitter, b.size_jitter, b.scatter, b.grain, b.grain_scale, b.grain_strength, b.grain_invert, b.symmetry),
                 (self.selected, self.target, self.sets.active, self.tool == super::Tool::Eraser),
                 (self.path.smooth, self.path.closed, self.path.align),
+                self.stencil.paint_signature(),
             )
         )
     }
