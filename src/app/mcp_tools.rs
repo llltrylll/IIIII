@@ -620,7 +620,7 @@ impl PainterApp {
                     mask_value: f32_arg(args, "mask_value").unwrap_or(1.0).clamp(0.0, 1.0),
                     opacity: f32_arg(args, "opacity").unwrap_or(1.0).clamp(0.01, 1.0),
                     erase,
-                    grain: [0.0; 4],,
+                    grain: [0.0; 4],
             mode: crate::engine::PaintMode::Paint,
             stencil: None,
         };
@@ -704,7 +704,7 @@ impl PainterApp {
                     mask_value: f32_arg(args, "mask_value").unwrap_or(1.0).clamp(0.0, 1.0),
                     opacity: f32_arg(args, "opacity").unwrap_or(1.0).clamp(0.01, 1.0),
                     erase,
-                    grain: [0.0; 4],,
+                    grain: [0.0; 4],
             mode: crate::engine::PaintMode::Paint,
             stencil: None,
         };
