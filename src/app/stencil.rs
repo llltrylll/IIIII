@@ -12,7 +12,7 @@ use std::sync::Arc;
 const MAX_EDGE: u32 = 4096;
 const STENCIL_EXT: [&str; 7] = ["png", "jpg", "jpeg", "tga", "bmp", "tif", "tiff"];
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum StencilSource {
     Auto,
     Alpha,
@@ -65,6 +65,8 @@ pub(super) struct StencilState {
     scale: f32,
     angle: f32,
     overlay: f32,
+    /// Changes when the image asset is replaced, even if its name and dimensions match.
+    revision: u64,
 }
 
 impl Default for StencilState {
@@ -78,11 +80,21 @@ impl Default for StencilState {
             scale: 0.6,
             angle: 0.0,
             overlay: 0.35,
+            revision: 0,
         }
     }
 }
 
 impl StencilState {
+    /// Inputs that change how a painted path samples the stencil.
+    pub(super) fn paint_signature(&self) -> String {
+        format!(
+            "{:?}",
+            (self.revision, self.on, self.colors, self.source, self.center, self.scale, self.angle,
+                self.image.as_ref().map(|image| (image.name.as_str(), image.file.width(), image.file.height())))
+        )
+    }
+
     fn active(&self) -> Option<&StencilImage> {
         self.image.as_ref().filter(|_| self.on)
     }
@@ -138,6 +150,7 @@ impl PainterApp {
         self.stencil.source = StencilSource::Auto;
         match self.upload_stencil(name, file, ctx) {
             Ok(image) => {
+                self.stencil.revision = self.stencil.revision.wrapping_add(1);
                 self.stencil.image = Some(image);
                 self.stencil.on = true;
                 self.status = "Stencil loaded. Hold S over the view: drag to move, right-drag to scale and turn.".into();
@@ -267,7 +280,10 @@ impl PainterApp {
             && let Some(img) = self.stencil.image.take()
         {
             match self.upload_stencil(img.name.clone(), img.file.clone(), ui.ctx()) {
-                Ok(reloaded) => self.stencil.image = Some(reloaded),
+                Ok(reloaded) => {
+                    self.stencil.revision = self.stencil.revision.wrapping_add(1);
+                    self.stencil.image = Some(reloaded);
+                }
                 Err(e) => {
                     self.stencil.source = before;
                     self.stencil.image = Some(img);
