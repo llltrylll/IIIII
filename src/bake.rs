@@ -1040,10 +1040,7 @@ pub fn prepare_with_occluders(
     let start = Instant::now();
     let low_tris = low.indices.len() / 3;
     let raster = low.sets.get(set).map_or(0..low_tris as u32, |s| s.tris.clone());
-    // The raster range indexes the full low-poly mesh. raster_in_bvh is
-    // remapped only if low-poly occluders are filtered out.
-    let mut raster_in_bvh = raster.clone();
-    let (positions, normals, mut indices, mut tri_material, material_count, source, src_objects, mut tri_color) = match &settings.high_poly {
+    let (positions, normals, indices, tri_material, material_count, source, src_objects, tri_color) = match &settings.high_poly {
         Some(path) => {
             let hp = HighPoly::load(path, low.center, low.scale)?;
             let objects = (hp.tri_object, hp.objects);
@@ -1065,46 +1062,22 @@ pub fn prepare_with_occluders(
         }
     };
 
-    // In low-poly-only mode, disabled texture sets stop casting ambient
-    // occlusion onto other sets. The set currently being baked is always
-    // retained, so its own surface can still be rasterized and shaded.
-    if settings.high_poly.is_none() && occluding_sets.iter().any(|&enabled| !enabled) {
-        let kept: Vec<usize> = (0..low_tris)
-            .filter(|&t| {
-                let owner = low.set_of(t as u32);
-                owner == set || occluding_sets.get(owner).copied().unwrap_or(true)
-            })
-            .collect();
-        let target: Vec<u32> = kept
-            .iter()
-            .enumerate()
-            .filter(|(_, &original)| raster.contains(&(original as u32)))
-            .map(|(filtered, _)| filtered as u32)
-            .collect();
-        if target.len() != (raster.end - raster.start) as usize
-            || target.windows(2).any(|pair| pair[1] != pair[0] + 1)
-        {
-            return Err("The selected texture set could not be mapped into the filtered bake scene.".into());
-        }
-        let first = *target.first().ok_or("The selected texture set has no triangles to bake.")?;
-        let last = target.last().copied().unwrap() + 1;
-        raster_in_bvh = first..last;
-
-        let mut filtered_indices = Vec::with_capacity(kept.len() * 3);
-        for &original in &kept {
-            filtered_indices.extend_from_slice(&low.indices[original * 3..original * 3 + 3]);
-        }
-        if tri_material.len() == low_tris {
-            tri_material = kept.iter().map(|&t| tri_material[t]).collect();
-        }
-        if let Some(colors) = tri_color.take() {
-            tri_color = Some(if colors.len() == low_tris {
-                kept.iter().map(|&t| colors[t]).collect()
-            } else {
-                colors
-            });
-        }
-        indices = filtered_indices;
+    // Only the occlusion BVH is filtered. Keep the complete source topology
+    // for IDs, material regions, curvature and feature edges; those data must
+    // not change when a neighboring part is merely excluded from lighting.
+    // The texture set currently being baked is always retained so it can
+    // still receive its own maps.
+    let bvh_source_triangles: Vec<usize> = (0..indices.len() / 3)
+        .filter(|&t| {
+            if settings.high_poly.is_some() {
+                return true;
+            }
+            let owner = low.set_of(t as u32);
+            owner == set || occluding_sets.get(owner).copied().unwrap_or(true)
+        })
+        .collect();
+    if bvh_source_triangles.is_empty() {
+        return Err("No triangles remain in the bake occlusion scene.".into());
     }
 
     // Name groups: 1-based per distinct low-poly base name; 0 = unmatched
@@ -1245,8 +1218,10 @@ pub fn prepare_with_occluders(
         }
     }
 
-    let tris: Vec<[Vec3; 3]> =
-        indices.chunks_exact(3).map(|t| [t[0], t[1], t[2]].map(|i| positions[i as usize])).collect();
+    let tris: Vec<[Vec3; 3]> = bvh_source_triangles
+        .iter()
+        .map(|&t| [indices[t * 3], indices[t * 3 + 1], indices[t * 3 + 2]].map(|i| positions[i as usize]))
+        .collect();
     let bvh = Bvh::build(tris);
 
     // Curvature comes from the source mesh's vertices (see
@@ -1254,8 +1229,8 @@ pub fn prepare_with_occluders(
     let curvature = vertex_curvature(&positions, &normals, &indices, 1.0 / settings.curvature_scale_for(low).max(1e-6));
     let mut tri_pos = Vec::with_capacity(bvh.order.len() * 3);
     let mut tri_nrm = Vec::with_capacity(bvh.order.len() * 3);
-    for &t in &bvh.order {
-        let t = t as usize;
+    for &bvh_t in &bvh.order {
+        let t = bvh_source_triangles[bvh_t as usize];
         // Per-triangle attributes ride in the w components: part index, ID
         // index, name group.
         let w = [f32::from_bits(tri_part[t]), f32::from_bits(tri_id[t]), f32::from_bits(src_group[t])];
@@ -1290,11 +1265,12 @@ pub fn prepare_with_occluders(
     // other part. f32 holds slots exactly below 2^24.
     let low_corners = (settings.high_poly.is_none() && bvh.order.len() < (1 << 24) - 2).then(|| {
         let mut corners = Vec::with_capacity(bvh.order.len() * 3);
-        for (slot, &t) in bvh.order.iter().enumerate() {
-            if !raster_in_bvh.contains(&t) {
+        for (slot, &bvh_t) in bvh.order.iter().enumerate() {
+            let t = bvh_source_triangles[bvh_t as usize];
+            if !raster.contains(&(t as u32)) {
                 continue;
             }
-            for &i in &indices[t as usize * 3..t as usize * 3 + 3] {
+            for &i in &indices[t * 3..t * 3 + 3] {
                 let mut v = low.vertices[i as usize];
                 v.tangent[3] = (slot as f32 + 2.0).copysign(v.tangent[3]);
                 corners.push(v);
@@ -1321,7 +1297,7 @@ pub fn prepare_with_occluders(
         hard_edges: hard_edge_count,
         edge_max_distance,
         curvature_scale: settings.curvature_scale_for(low),
-        triangles: indices.len() / 3,
+        triangles: bvh_source_triangles.len(),
         part_count: part_count as usize,
         id_regions,
         source,
@@ -1333,7 +1309,7 @@ pub fn prepare_with_occluders(
         cage,
         cage_reach,
         uv_scale: uv_scale(low, raster.clone()),
-        raster: raster_in_bvh,
+        raster,
     })
 }
 
@@ -2381,7 +2357,7 @@ pub(crate) mod tests {
 
         assert_eq!(full.triangles, mesh.triangle_count());
         assert_eq!(filtered.triangles, (mesh.sets[0].tris.end - mesh.sets[0].tris.start) as usize);
-        assert_eq!(filtered.raster, 0..(mesh.sets[0].tris.end - mesh.sets[0].tris.start));
+        assert_eq!(filtered.raster, mesh.sets[0].tris.clone());
 
         // When the excluded set itself is being baked, it remains in the BVH
         // for its own surface, even though it does not occlude the other set.
