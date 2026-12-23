@@ -318,7 +318,9 @@ fn paint_projections() {
             mask_value: 1.0,
             opacity: 1.0,
             erase: false,
-            grain: if grain { [1.0, 3.0 / extent, 0.0, 0.0] } else { [0.0; 4] },
+            grain: if grain { [1.0, 3.0 / extent, 0.0, 0.0] } else { [0.0; 4] },,
+            mode: crate::engine::PaintMode::Paint,
+            stencil: None,
         };
         engine.stroke_step(&stamps, su, views.view3d.depth_view(), &paint, None);
         engine.end_stroke();
@@ -422,8 +424,10 @@ fn perf_4k() {
         mask_value: 1.0,
         opacity: 1.0,
         erase: false,
-        grain: [0.0; 4],
-    };
+        grain: [0.0; 4],,
+            mode: crate::engine::PaintMode::Paint,
+            stencil: None,
+        };
     for (name, layer) in [("top layer", top), ("bottom layer", 0)] {
     assert!(engine.begin_stroke(layer, StrokeTarget::Content, [true, true, true, false, false, false, false, false], false));
     let frames = 30;
@@ -1647,8 +1651,10 @@ fn texture_sets_paint_apart() {
         mask_value: 1.0,
         opacity: 1.0,
         erase: false,
-        grain: [0.0; 4],
-    };
+        grain: [0.0; 4],,
+            mode: crate::engine::PaintMode::Paint,
+            stencil: None,
+        };
     left.stroke_step(&stamps, su, views.view3d.depth_view(), &paint, None);
     left.end_stroke();
     left.composite();
@@ -2208,7 +2214,10 @@ fn transparency_paints_shows_and_exports() {
     };
     let mut clear = MatValues { opacity: 0.0, ..Default::default() };
     clear.enabled = only_opacity;
-    let paint = BrushPaint { mat: clear, mask_value: 1.0, opacity: 1.0, erase: false, grain: [0.0; 4] };
+    let paint = BrushPaint { mat: clear, mask_value: 1.0, opacity: 1.0, erase: false, grain: [0.0; 4],
+            mode: crate::engine::PaintMode::Paint,
+            stencil: None,
+        };
     left.stroke_step(&stamps, su, views.view3d.depth_view(), &paint, None);
     left.end_stroke();
     left.composite();
@@ -2660,7 +2669,10 @@ fn poly_fill_padding_stays_off_other_islands() {
     let geometry = topo.uv_geometry(&a, 8.0 / res as f32);
     assert!(!geometry.padding.is_empty(), "A's outline is padded");
     let red = MatValues { color: [1.0, 0.0, 0.0], enabled: only, ..Default::default() };
-    engine.stroke_polys(&geometry, &BrushPaint { mat: red, mask_value: 1.0, opacity: 1.0, erase: false, grain: [0.0; 4] });
+    engine.stroke_polys(&geometry, &BrushPaint { mat: red, mask_value: 1.0, opacity: 1.0, erase: false, grain: [0.0; 4],
+            mode: crate::engine::PaintMode::Paint,
+            stencil: None,
+        });
     engine.end_stroke();
     engine.composite();
 
@@ -2790,7 +2802,10 @@ fn emission_paints_glows_and_exports() {
     };
     let mut green = MatValues { emission: [0.1, 1.0, 0.2], ..Default::default() };
     green.enabled = only;
-    let paint = BrushPaint { mat: green, mask_value: 1.0, opacity: 1.0, erase: false, grain: [0.0; 4] };
+    let paint = BrushPaint { mat: green, mask_value: 1.0, opacity: 1.0, erase: false, grain: [0.0; 4],
+            mode: crate::engine::PaintMode::Paint,
+            stencil: None,
+        };
     engine.stroke_step(&stamps, su, views.view3d.depth_view(), &paint, None);
     engine.end_stroke();
     engine.composite();
