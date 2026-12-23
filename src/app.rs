@@ -1655,10 +1655,9 @@ impl PainterApp {
                     match gpu::capture(&self.rs.device, || entry.upload(&self.rs.device, &self.rs.queue)) {
                         Ok((maps, report)) => {
                             let set_size = self.set_engines().get(self.sets.baking).map_or(res, |e| e.res);
-                            let report = Arc::new(report);
                             let at_set_size = self
                                 .set_engine_mut(self.sets.baking)
-                                .is_none_or(|e| e.set_maps(maps, Arc::clone(&report)));
+                                .is_none_or(|e| e.set_maps(maps, Arc::new(report.clone())));
                             self.status = if report.resolution < set_size && !at_set_size {
                                 format!("Loaded cached mesh maps at {}²; {set_size}² did not fit GPU memory.", report.resolution)
                             } else {

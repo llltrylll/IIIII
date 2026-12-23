@@ -1108,10 +1108,6 @@ pub struct Engine {
     pub generation: u64,
 }
 
-fn accum_set(device: &wgpu::Device, res: u32, label: &str) -> [Tex; ACCUM] {
-    ACCUM_FORMATS.map(|f| Tex::new(device, label, res, res, f, LAYER_USAGE))
-}
-
 fn try_accum_set(device: &wgpu::Device, res: u32, label: &str) -> Result<[Tex; ACCUM], String> {
     Ok([
         Tex::try_new(device, label, res, res, ACCUM_FORMATS[0], LAYER_USAGE)?,
@@ -1148,12 +1144,6 @@ impl Engine {
         let p = Arc::new(Self::create_pipelines(&rs.device));
         Self::with_pipelines(rs, p, mesh, 0..mesh.index_count, bounds, res)
             .expect("not enough GPU memory to create a texture set")
-    }
-
-    /// Another texture set of the same document: `tris` is its range in the
-    /// mesh's index buffer. Shares this engine's pipelines.
-    pub fn sibling(&self, mesh: &GpuMesh, tris: std::ops::Range<u32>, res: u32) -> Engine {
-        self.try_sibling(mesh, tris, res).expect("not enough GPU memory to create a texture set")
     }
 
     /// Fallible sibling creation for document loading and texture-set rebuilds.

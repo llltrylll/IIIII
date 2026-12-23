@@ -3,7 +3,7 @@
 
 use super::{PainterApp, ViewKind, labeled, section, slider, theme};
 use crate::engine::Stencil;
-use crate::gpu::Tex;
+use crate::gpu::{self, Tex};
 use eframe::{egui, wgpu};
 use egui::{Color32, Rect, Stroke, pos2, vec2};
 use glam::Vec2;
