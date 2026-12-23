@@ -365,9 +365,10 @@ impl PainterApp {
                         self.mesh.objects[index]
                     );
                 }
-                if ui.button("Update lighting").on_hover_text("Rebake mesh maps for every texture set using the current object visibility and occlusion settings.").clicked() {
-                    self.pending.push(Action::BakeAll);
-                }
+            }
+
+            if ui.button("Update lighting").on_hover_text("Rebake mesh maps for every texture set using the current object visibility and occlusion settings.").clicked() {
+                self.pending.push(Action::BakeAll);
             }
 
             if let Some(ch) = disable_channel {
