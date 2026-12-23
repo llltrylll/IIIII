@@ -1804,6 +1804,13 @@ impl PainterApp {
             return Err(e);
         }
 
+        // Paths, clone sources and straight-line anchors contain positions
+        // from the previous mesh. Drop them only after the new mesh and its
+        // texture sets have been adopted successfully.
+        self.path.clear();
+        self.clone.clear();
+        self.line_anchor = None;
+
         self.bvh = Arc::new(Bvh::from_mesh(&self.mesh));
         self.raytracer.set_mesh(&self.rs.device, &self.mesh, &self.bvh);
         self.export.mesh_name = self.mesh.name.replace(' ', "");
