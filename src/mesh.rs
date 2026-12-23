@@ -936,6 +936,28 @@ pub(crate) mod set_tests {
     }
 
     #[test]
+    fn paint_preserving_model_update_requires_existing_names_and_uv_layout() {
+        let old = split_plane();
+
+        let mut geometry_only = old.clone();
+        for vertex in &mut geometry_only.vertices {
+            vertex.pos[1] += 0.25;
+        }
+        assert!(old.validate_paint_preserving_update(&geometry_only).is_ok());
+
+        let mut changed_uv = old.clone();
+        changed_uv.vertices[0].uv[0] += 0.125;
+        assert!(old.validate_paint_preserving_update(&changed_uv).is_err());
+
+        let mut renamed = old.clone();
+        renamed.set_ranges(vec![
+            ("Renamed".into(), old.sets[0].tris.clone()),
+            (old.sets[1].name.clone(), old.sets[1].tris.clone()),
+        ]);
+        assert!(old.validate_paint_preserving_update(&renamed).is_err());
+    }
+
+    #[test]
     fn materials_become_contiguous_sets() {
         let plain = Primitive::Plane.build();
         let m = split_plane();
