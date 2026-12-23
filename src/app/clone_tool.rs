@@ -34,6 +34,13 @@ impl CloneState {
     pub fn start_smear(&mut self) {
         self.smear_last = None;
     }
+
+    /// A clone source belongs to the texture set it was picked from.
+    pub(super) fn clear(&mut self) {
+        self.source = None;
+        self.offset = None;
+        self.smear_last = None;
+    }
 }
 
 /// Smear steps longer than this many brush radii are jumps (across a UV seam), not drags.
