@@ -358,7 +358,11 @@ impl PainterApp {
             return;
         }
         let Some((serial, inputs, layer_id, target, set)) = &self.path.live else { return };
-        let current_layer = self.engine.layers.get(self.selected).map(|layer| layer.id);
+        let current_layer = if matches!(self.target, StrokeTarget::BakeFix(_)) {
+            None
+        } else {
+            self.engine.layers.get(self.selected).map(|layer| layer.id)
+        };
         if self.sets.active != *set || self.target != *target || current_layer != *layer_id {
             // A live path belongs to its original layer, target and texture set.
             // Selection changes must not undo the old pass and move it elsewhere.
@@ -404,7 +408,11 @@ impl PainterApp {
         self.end_stroke();
         self.path.applied = true;
         self.path.changed = false;
-        let layer_id = self.engine.layers.get(self.selected).map(|layer| layer.id);
+        let layer_id = if matches!(self.target, StrokeTarget::BakeFix(_)) {
+            None
+        } else {
+            self.engine.layers.get(self.selected).map(|layer| layer.id)
+        };
         self.path.live = Some((self.undo.state_serial(), self.path_inputs(), layer_id, self.target, self.sets.active));
         self.status = format!(
             "Painted {} stamps along the path. Edit the points or the brush to repaint it; Apply again adds another pass.",
