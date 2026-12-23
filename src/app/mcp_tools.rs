@@ -620,8 +620,10 @@ impl PainterApp {
                     mask_value: f32_arg(args, "mask_value").unwrap_or(1.0).clamp(0.0, 1.0),
                     opacity: f32_arg(args, "opacity").unwrap_or(1.0).clamp(0.01, 1.0),
                     erase,
-                    grain: [0.0; 4],
-                };
+                    grain: [0.0; 4],,
+            mode: crate::engine::PaintMode::Paint,
+            stencil: None,
+        };
                 let depth = self.mcp_views.as_ref().expect("rendered above").view3d.depth_view();
                 for chunk in stamps.chunks(MAX_STAMPS) {
                     self.engine.stroke_step(chunk, su, depth, &paint, None);
@@ -702,8 +704,10 @@ impl PainterApp {
                     mask_value: f32_arg(args, "mask_value").unwrap_or(1.0).clamp(0.0, 1.0),
                     opacity: f32_arg(args, "opacity").unwrap_or(1.0).clamp(0.01, 1.0),
                     erase,
-                    grain: [0.0; 4],
-                };
+                    grain: [0.0; 4],,
+            mode: crate::engine::PaintMode::Paint,
+            stencil: None,
+        };
                 self.engine.stroke_polys(&geometry, &paint);
                 if let Some(entry) = self.engine.end_stroke() {
                     self.undo.push("Polygon fill", crate::undo::Edit::Stroke(entry));
