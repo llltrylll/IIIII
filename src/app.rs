@@ -1283,8 +1283,8 @@ fn sample_stroke_segment(
     (samples, last, last_pressure)
 }
 
-/// Surface and UV symmetry add a mirrored stamp for every input stamp.
-fn raw_stamp_batch_limit(kind: ViewKind, projection: BrushProjection, symmetry: u8) -> usize {
+/// 3D symmetry adds a mirrored stamp for every raw input stamp.
+fn raw_stamp_batch_limit(kind: ViewKind, _projection: BrushProjection, symmetry: u8) -> usize {
     if kind == ViewKind::V3d && symmetry > 0 {
         crate::engine::MAX_STAMPS / 2
     } else {
@@ -6660,7 +6660,7 @@ mod brush_stroke_sampling_tests {
         let limit = crate::engine::MAX_STAMPS;
         assert_eq!(raw_stamp_batch_limit(ViewKind::V3d, BrushProjection::Surface, 1), limit / 2);
         assert_eq!(raw_stamp_batch_limit(ViewKind::V3d, BrushProjection::Uv, 3), limit / 2);
-        assert_eq!(raw_stamp_batch_limit(ViewKind::V3d, BrushProjection::Screen, 1), limit);
+        assert_eq!(raw_stamp_batch_limit(ViewKind::V3d, BrushProjection::Screen, 1), limit / 2);
         assert_eq!(raw_stamp_batch_limit(ViewKind::V2d, BrushProjection::Surface, 1), limit);
     }
 }
