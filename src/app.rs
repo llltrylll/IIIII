@@ -1619,7 +1619,7 @@ impl PainterApp {
                     ctx.request_repaint();
                     return;
                 }
-                Ok(Err(msg)) | Err(msg) if gpu::allocation_failed(&msg) => {
+                Ok(Err(msg)) if gpu::allocation_failed(&msg) => {
                     let _ = self.rs.device.poll(wgpu::PollType::wait_indefinitely());
                     match bake::lower_bake_res(res) {
                         Some(next) => {
@@ -1636,7 +1636,30 @@ impl PainterApp {
                         }
                     }
                 }
-                Ok(Err(msg)) | Err(msg) => {
+                Err(msg) if gpu::allocation_failed(&msg) => {
+                    let _ = self.rs.device.poll(wgpu::PollType::wait_indefinitely());
+                    match bake::lower_bake_res(res) {
+                        Some(next) => {
+                            self.status = format!("Not enough GPU memory at {res}²; retrying the bake at {next}².");
+                            reduced = true;
+                            res = next;
+                        }
+                        None => {
+                            let msg = format!("Not enough GPU memory to bake mesh maps (tried down to {res}²). The project stays open without them.");
+                            self.fail_mcp_bake(&msg);
+                            self.status = msg;
+                            self.bake_next(ctx);
+                            return;
+                        }
+                    }
+                }
+                Ok(Err(msg)) => {
+                    self.fail_mcp_bake(&msg);
+                    self.status = msg;
+                    self.bake_next(ctx);
+                    return;
+                }
+                Err(msg) => {
                     self.fail_mcp_bake(&msg);
                     self.status = msg;
                     self.bake_next(ctx);
@@ -1745,7 +1768,7 @@ impl PainterApp {
                         );
                         self.bake_next(ctx);
                     }
-                    Ok(Err(msg)) | Err(msg) if gpu::allocation_failed(&msg) => {
+                    Ok(Err(msg)) if gpu::allocation_failed(&msg) => {
                         drop(run);
                         let _ = self.rs.device.poll(wgpu::PollType::wait_indefinitely());
                         match bake::lower_bake_res(res) {
@@ -1758,7 +1781,26 @@ impl PainterApp {
                             }
                         }
                     }
-                    Ok(Err(msg)) | Err(msg) => {
+                    Err(msg) if gpu::allocation_failed(&msg) => {
+                        drop(run);
+                        let _ = self.rs.device.poll(wgpu::PollType::wait_indefinitely());
+                        match bake::lower_bake_res(res) {
+                            Some(next) => self.launch_bake(scene, next, ctx),
+                            None => {
+                                let msg = format!("Not enough GPU memory to bake mesh maps (tried down to {res}²). The project stays open without them.");
+                                self.fail_mcp_bake(&msg);
+                                self.status = msg;
+                                self.bake_next(ctx);
+                            }
+                        }
+                    }
+                    Ok(Err(msg)) => {
+                        drop(run);
+                        self.fail_mcp_bake(&msg);
+                        self.status = msg;
+                        self.bake_next(ctx);
+                    }
+                    Err(msg) => {
                         drop(run);
                         self.fail_mcp_bake(&msg);
                         self.status = msg;
@@ -2688,8 +2730,8 @@ impl PainterApp {
                         Tool::Picker => icons::EYEDROPPER,
                         Tool::PolyFill => icons::POLYGON,
                         Tool::Path => icons::PATH,
-                        Tool::Clone => icons::STAMP,
-                        Tool::Smear => icons::HAND_POINTING,
+                        Tool::Clone => icons::COPY,
+                        Tool::Smear => icons::WIND,
                     };
                     ui.label(egui::RichText::new(theme::with_icon(icon, name)).strong().color(Color32::WHITE));
                     ui.separator();
