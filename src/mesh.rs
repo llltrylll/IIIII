@@ -320,6 +320,36 @@ impl Mesh {
         Ok(mesh)
     }
 
+    /// Checks whether a new geometry revision can replace this mesh without
+    /// guessing which texture-set paint belongs to which material.
+    ///
+    /// A single texture set is unambiguous even if its material name changes.
+    /// Multi-set documents require the same unique names in the same order so
+    /// layer stacks, paint textures, and per-set undo history remain attached.
+    pub fn validate_update_from(&self, newer: &Mesh) -> Result<(), String> {
+        if self.sets.len() == 1 && newer.sets.len() == 1 {
+            return Ok(());
+        }
+        if self.sets.len() != newer.sets.len() {
+            return Err(format!(
+                "Texture-set count changed ({} → {}). Keep the same material slots to update this model while preserving paint.",
+                self.sets.len(),
+                newer.sets.len()
+            ));
+        }
+        for (i, (old, new)) in self.sets.iter().zip(&newer.sets).enumerate() {
+            if old.name != new.name {
+                return Err(format!(
+                    "Texture set {} changed from '{}' to '{}'. Keep material names and order unchanged; nothing was replaced.",
+                    i + 1,
+                    old.name,
+                    new.name
+                ));
+            }
+        }
+        Ok(())
+    }
+
     pub fn triangle_count(&self) -> usize {
         self.indices.len() / 3
     }
@@ -884,4 +914,35 @@ pub(crate) mod set_tests {
         assert_eq!(m.sets.len(), 1);
         assert_eq!(m.sets[0].tris, 0..n);
     }
+    #[test]
+    fn update_validation_requires_matching_multi_set_names_and_order() {
+        let old = split_plane();
+        let same = split_plane();
+        assert!(old.validate_update_from(&same).is_ok());
+
+        let mut renamed = split_plane();
+        renamed.sets[1].name = "Right Updated".into();
+        assert!(old.validate_update_from(&renamed).is_err());
+
+        let mut fewer_sets = Primitive::Plane.build();
+        assert!(old.validate_update_from(&fewer_sets).is_err());
+
+        let mut reordered = split_plane();
+        let count = reordered.triangle_count() as u32;
+        reordered.set_ranges(vec![
+            ("Right".into(), 0..count / 2),
+            ("Left".into(), count / 2..count),
+        ]);
+        assert!(old.validate_update_from(&reordered).is_err());
+    }
+
+    #[test]
+    fn update_validation_allows_single_set_name_change() {
+        let old = Primitive::Plane.build();
+        let newer = Primitive::Sphere.build();
+        assert_eq!(old.sets.len(), 1);
+        assert_eq!(newer.sets.len(), 1);
+        assert!(old.validate_update_from(&newer).is_ok());
+    }
+
 }
