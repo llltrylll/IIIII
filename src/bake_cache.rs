@@ -98,6 +98,7 @@ fn file_stamp(h: &mut Hasher, path: &Option<PathBuf>) {
 
 /// The key of baking texture set `set` of `mesh` with `settings` at `res`
 /// (already clamped to the bake limit).
+#[cfg(test)]
 pub fn key(mesh: &Mesh, settings: &BakeSettings, res: u32, set: usize) -> Key {
     key_with_objects(mesh, settings, res, set, &[])
 }
