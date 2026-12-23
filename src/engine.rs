@@ -1235,7 +1235,7 @@ struct ApplyUniform {
     /// Specular level, whether the stroke paints it, whether it paints the
     /// normal channel (flat), unused.
     s: [f32; 4],
-    /// Brush mode (0 paint, 1 clone, 2 smear) and source offset in UV.
+    /// Brush mode (0 paint, 2 smear) and source offset in UV.
     k: [f32; 4],
 }
 
