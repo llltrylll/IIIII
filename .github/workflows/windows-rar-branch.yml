@@ -9,7 +9,8 @@ permissions:
   contents: read
 
 jobs:
-  windows-rar:
+  tests:
+    name: Windows tests
     runs-on: windows-latest
     steps:
       - name: Checkout
@@ -25,6 +26,19 @@ jobs:
         run: cargo test --locked
         env:
           RUSTFLAGS: -D warnings
+
+  windows-rar:
+    name: Build and package Windows RAR
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
 
       - name: Release build
         run: cargo build --release --locked
