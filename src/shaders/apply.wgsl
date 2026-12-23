@@ -206,10 +206,13 @@ fn fs_paint(in: FsOut) -> PaintOut {
 fn fs_mask(in: FsOut) -> @location(0) vec4<f32> {
     let c = vec2<i32>(in.pos.xy);
     let m = textureLoad(stroke, c, 0).r * u.p.x * grain(c);
-    let base = textureLoad(b_color, c, 0).r;
+    let base = textureLoad(b_color, c, 0).rg;
     if (u.k.x > 1.5) {
-        return vec4<f32>(mix(base, smear_source(b_color, c).r, m), 0.0, 0.0, 1.0);
+        // Masks contain both a multiplier and an additive paint value. Smear
+        // both together or the moved paint changes its relationship to the
+        // smart mask underneath it.
+        return vec4<f32>(mix(base, smear_source(b_color, c).rg, m), 0.0, 1.0);
     }
     let target_value = select(u.rmh.w, 0.0, u.p.y > 0.5);
-    return vec4<f32>(mix(base, target_value, m), 0.0, 0.0, 1.0);
+    return vec4<f32>(mix(base.x, target_value, m), base.y * (1.0 - m), 0.0, 1.0);
 }
