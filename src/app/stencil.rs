@@ -3,7 +3,7 @@
 
 use super::{PainterApp, ViewKind, labeled, section, slider, theme};
 use crate::engine::Stencil;
-use crate::gpu::Tex;
+use crate::gpu::{self, Tex};
 use eframe::{egui, wgpu};
 use egui::{Color32, Rect, Stroke, pos2, vec2};
 use glam::Vec2;
@@ -247,7 +247,7 @@ impl PainterApp {
                 }
             }
             let label = if self.stencil.image.is_some() { "Replace…" } else { "Load image…" };
-            if ui.button(theme::with_icon(crate::icons::STICKER, label)).clicked()
+            if ui.button(theme::with_icon(crate::icons::IMAGES, label)).clicked()
                 && let Some(path) = rfd::FileDialog::new().add_filter("Image", &STENCIL_EXT).pick_file()
             {
                 self.load_stencil(&path, ui.ctx());
