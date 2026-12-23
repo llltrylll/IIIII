@@ -15,6 +15,7 @@
 
 use super::{PainterApp, ViewKind, theme};
 use crate::icons;
+use crate::undo::StrokeTarget;
 use eframe::egui;
 use egui::{Color32, Rect, Stroke};
 use glam::{Vec2, Vec3};
@@ -63,7 +64,7 @@ pub(super) struct PathTool {
     applied: bool,
     /// The painted pass that edits replace: its history serial, and what it was painted
     /// with (brush, layer, path settings), so a change paints it again.
-    live: Option<(u64, String)>,
+    live: Option<(u64, String, Option<u64>, StrokeTarget, usize)>,
     /// The path changed since it was painted; it paints again once the pointer is up.
     changed: bool,
 }
@@ -343,7 +344,7 @@ impl PainterApp {
             (
                 (b.size, b.spacing, b.hardness, b.flow, b.opacity, b.angle, b.tip, b.mat, b.mask_value, b.projection, b.follow),
                 (b.angle_jitter, b.size_jitter, b.scatter, b.grain, b.grain_scale, b.grain_strength, b.grain_invert, b.symmetry),
-                (self.selected, self.target, self.sets.active, self.tool == super::Tool::Eraser),
+                (self.tool == super::Tool::Eraser),
                 (self.path.smooth, self.path.closed, self.path.align),
                 self.stencil.paint_signature(),
             )
@@ -356,7 +357,14 @@ impl PainterApp {
         if self.tool != super::Tool::Path {
             return;
         }
-        let Some((serial, inputs)) = &self.path.live else { return };
+        let Some((serial, inputs, layer_id, target, set)) = &self.path.live else { return };
+        let current_layer = self.engine.layers.get(self.selected).map(|layer| layer.id);
+        if self.sets.active != *set || self.target != *target || current_layer != *layer_id {
+            // A live path belongs to its original layer, target and texture set.
+            // Selection changes must not undo the old pass and move it elsewhere.
+            self.path.live = None;
+            return;
+        }
         if self.undo.state_serial() != *serial {
             // Something else was done since (or the pass was undone): nothing to replace.
             self.path.live = None;
@@ -396,7 +404,8 @@ impl PainterApp {
         self.end_stroke();
         self.path.applied = true;
         self.path.changed = false;
-        self.path.live = Some((self.undo.state_serial(), self.path_inputs()));
+        let layer_id = self.engine.layers.get(self.selected).map(|layer| layer.id);
+        self.path.live = Some((self.undo.state_serial(), self.path_inputs(), layer_id, self.target, self.sets.active));
         self.status = format!(
             "Painted {} stamps along the path. Edit the points or the brush to repaint it; Apply again adds another pass.",
             raw.len()
