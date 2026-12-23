@@ -924,7 +924,7 @@ pub(crate) mod set_tests {
         renamed.sets[1].name = "Right Updated".into();
         assert!(old.validate_update_from(&renamed).is_err());
 
-        let mut fewer_sets = Primitive::Plane.build();
+        let fewer_sets = Primitive::Plane.build();
         assert!(old.validate_update_from(&fewer_sets).is_err());
 
         let mut reordered = split_plane();
