@@ -2021,6 +2021,9 @@ const TILE: u32 = 256;
 /// Custom-map tiles are smaller: a flow walk traces hundreds of rays a texel.
 const CUSTOM_TILE: u32 = 128;
 const MAX_IN_FLIGHT: usize = 3;
+/// Submit one occlusion tile per UI frame. This avoids long frame callbacks on
+/// integrated GPUs while keeping the GPU queue bounded.
+const MAX_TILES_PER_PUMP: usize = 1;
 const DILATE: u32 = 16;
 
 pub struct BakeRun {
@@ -2763,8 +2766,13 @@ impl GpuBaker {
         queue: &wgpu::Queue,
         ctx: &egui::Context,
     ) -> Option<BakedMaps> {
-        while run.next_tile < run.tiles.len() && run.in_flight.load(Ordering::Acquire) < MAX_IN_FLIGHT {
+        let mut submitted = 0usize;
+        while run.next_tile < run.tiles.len()
+            && run.in_flight.load(Ordering::Acquire) < MAX_IN_FLIGHT
+            && submitted < MAX_TILES_PER_PUMP
+        {
             let [x, y, pass] = run.tiles[run.next_tile];
+            submitted += 1;
             run.next_tile += 1;
             let mut u = run.uniform;
             u.e = [x as f32, y as f32, 0.0, run.next_tile as f32];
@@ -2819,6 +2827,9 @@ impl GpuBaker {
                 done.fetch_add(1, Ordering::AcqRel);
                 ctx.request_repaint();
             });
+        }
+        // Coalesce device polling: avoid spawning one polling thread per tile.
+        if submitted > 0 {
             Self::poll_until_done(device);
         }
         if run.next_tile < run.tiles.len() || run.maps.is_none() {
