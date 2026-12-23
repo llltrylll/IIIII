@@ -5323,7 +5323,11 @@ impl PainterApp {
         let projection = if kind == ViewKind::V3d { self.brush.projection } else { BrushProjection::Screen };
         let symmetry = if kind == ViewKind::V3d { self.brush.symmetry } else { 0 };
         let radius = (self.brush.size * 0.5 * self.ppp).max(0.5);
-        let batch_limit = raw_stamp_batch_limit(kind, projection, symmetry);
+        let symmetry_limit = raw_stamp_batch_limit(kind, projection, symmetry);
+        // Smear rebases the target between GPU batches. Keep its batches short
+        // so one smear offset represents a local cursor movement, not hundreds
+        // of stamps worth of travel.
+        let batch_limit = symmetry_limit.min(if self.tool == Tool::Smear { 16 } else { crate::engine::MAX_STAMPS });
 
         // Resolve in bounded batches. Surface/UV symmetry duplicates each raw
         // stamp; passing 512 raw stamps straight through used to create 1024,
