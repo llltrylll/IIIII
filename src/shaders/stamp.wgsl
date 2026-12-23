@@ -168,20 +168,29 @@ fn project_uv(
             return vec3<f32>(0.0);
         }
         var visible_samples = 0u;
+        var foreground_samples = 0u;
         for (var sample = 0u; sample < sample_count; sample++) {
             let sample_depth = lin_depth(textureLoad(depth_map, sp, i32(sample)));
             if (abs(surface_linear - sample_depth) <= epsilon) {
                 visible_samples += 1u;
+            } else if (sample_depth < surface_linear - epsilon {
+                foreground_samples += 1u;
             }
         }
-        // A closer sample means the pixel is only partially covered by a
-        // foreground occluder; it must not discard the visible samples too.
-        // Scale paint by the matching-sample fraction. Fully hidden surfaces
-        // still have zero matches and remain unpaintable.
+        // Matching samples give exact fractional coverage at ordinary edges.
+        // If none match and no sample belongs to a closer surface, the face may
+        // simply cover less than one MSAA sample (a subpixel sliver). Give that
+        // texel one sample's worth of coverage instead of leaving a dead pixel.
+        // Any genuinely closer sample still blocks this fallback, so hidden
+        // geometry cannot paint through a foreground occluder.
         if (visible_samples == 0u) {
-            return vec3<f32>(0.0);
+            if (foreground_samples > 0u) {
+                return vec3<f32>(0.0);
+            }
+            visibility = 1.0 / f32(sample_count);
+        } else {
+            visibility = f32(visible_samples) / f32(sample_count);
         }
-        visibility = f32(visible_samples) / f32(sample_count);
     }
     return vec3<f32>(screen, face * visibility);
 }
