@@ -2419,7 +2419,7 @@ impl Engine {
                     ty: wgpu::BindingType::Texture {
                         sample_type: if gl_depth_color { wgpu::TextureSampleType::Float { filterable: false } } else { wgpu::TextureSampleType::Depth },
                         view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: !gl_depth_color,
+                        multisampled: true,
                     },
                     count: None,
                 },

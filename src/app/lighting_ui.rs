@@ -38,6 +38,8 @@ impl PainterApp {
         );
         if ui.button("Open Project Settings").clicked() {
             self.project_panel_open = true;
+            self.technical_ui.open = false;
+            self.technical_ui.save();
         }
     }
 
