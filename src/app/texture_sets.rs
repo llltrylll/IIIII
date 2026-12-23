@@ -78,6 +78,10 @@ impl PainterApp {
         // A bake preview shows on the set being edited; the full bake comes back first.
         self.end_preview(true);
         self.engine.commit_props(&mut self.undo);
+        // Live path replacement and clone sources are tied to the texture set
+        // where they were created; never replay them against another set.
+        self.path.detach_live();
+        self.clone.clear();
         std::mem::swap(&mut self.engine, &mut p.engine);
         std::mem::swap(&mut self.selected, &mut p.selected);
         std::mem::swap(&mut self.target, &mut p.target);
