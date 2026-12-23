@@ -318,7 +318,7 @@ fn paint_projections() {
             mask_value: 1.0,
             opacity: 1.0,
             erase: false,
-            grain: if grain { [1.0, 3.0 / extent, 0.0, 0.0] } else { [0.0; 4] },,
+            grain: if grain { [1.0, 3.0 / extent, 0.0, 0.0] } else { [0.0; 4] },
             mode: crate::engine::PaintMode::Paint,
             stencil: None,
         };
@@ -424,7 +424,7 @@ fn perf_4k() {
         mask_value: 1.0,
         opacity: 1.0,
         erase: false,
-        grain: [0.0; 4],,
+        grain: [0.0; 4],
             mode: crate::engine::PaintMode::Paint,
             stencil: None,
         };
@@ -1651,7 +1651,7 @@ fn texture_sets_paint_apart() {
         mask_value: 1.0,
         opacity: 1.0,
         erase: false,
-        grain: [0.0; 4],,
+        grain: [0.0; 4],
             mode: crate::engine::PaintMode::Paint,
             stencil: None,
         };
