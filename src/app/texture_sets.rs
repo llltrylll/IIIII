@@ -305,7 +305,11 @@ impl PainterApp {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 let eye = if hidden { icons::EYE_SLASH } else { icons::EYE };
-                let tip = if hidden { "Show this part of the mesh" } else { "Hide this part of the mesh (it can't be painted while hidden)" };
+                let tip = if hidden {
+                    "Show this part of the mesh"
+                } else {
+                    "Hide this part in the 3D view (it can't be painted while hidden). This does not change bake occlusion; use the sun toggle separately."
+                };
                 // The last part shown stays: hiding everything leaves nothing to paint.
                 let can = hidden || shown > 1;
                 let eye_resp = ui.add_enabled_ui(can, |ui| theme::icon_button(ui, eye, false, 22.0)).inner;
@@ -319,9 +323,9 @@ impl PainterApp {
                 let lighting_tip = if !low_only {
                     "Per-set occlusion is available in Low poly only mode; the selected high-poly source remains the occluder."
                 } else if occludes {
-                    "Included in bake occlusion: this part can cast ambient shadows onto other texture sets. Click to exclude it; it will still receive its own maps."
+                    "Included in bake occlusion: this part can block AO, cavity, thickness and sky rays on other texture sets. Click to exclude it; it will still receive its own maps."
                 } else {
-                    "Excluded from bake occlusion: this part will not cast ambient shadows onto other sets. It still receives its own maps."
+                    "Excluded from bake occlusion: this part will not block AO, cavity, thickness or sky rays on other sets. It still receives its own maps."
                 };
                 let lighting = ui
                     .add_enabled_ui(low_only, |ui| theme::icon_button(ui, icons::SUN, occludes, 22.0))
