@@ -96,6 +96,13 @@ impl PathTool {
         self.changed = false;
     }
 
+    /// The live pass belongs to the texture set that was active when it was painted.
+    pub(super) fn detach_live(&mut self) {
+        self.live = None;
+        self.changed = false;
+        self.applied = false;
+    }
+
     /// The points moved, or one came or went.
     fn edited(&mut self) {
         self.applied = false;
@@ -345,6 +352,9 @@ impl PainterApp {
     /// Paints a live path again after an edit, in place of its last pass, once the
     /// pointer is up (a drag repaints when it ends, not every frame). Call every frame.
     pub(super) fn update_live_path(&mut self, ctx: &egui::Context) {
+        if self.tool != super::Tool::Path {
+            return;
+        }
         let Some((serial, inputs)) = &self.path.live else { return };
         if self.undo.state_serial() != *serial {
             // Something else was done since (or the pass was undone): nothing to replace.
