@@ -6682,7 +6682,7 @@ mod brush_symmetry_regression_tests {
         let stamps = resolve_stamps(
             &mesh,
             &bvh,
-            0..mesh.indices.len() as u32,
+            0..mesh.triangle_count() as u32,
             &cam,
             size,
             BrushProjection::Screen,
