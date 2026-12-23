@@ -409,6 +409,7 @@ impl PainterApp {
         let worker_settings = settings.clone();
         let id_only = self.bake_id_only;
         let mesh = Arc::clone(&self.mesh);
+        let occluding_objects = self.occluding_objects.clone();
         let (tx, rx) = mpsc::channel();
         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
@@ -420,11 +421,11 @@ impl PainterApp {
                     Err("Bake preparation cancelled".into())
                 }
                 Ok(()) => {
-                    let key = bake_cache::key(&mesh, &worker_settings, res, set);
+                    let key = bake_cache::key_with_objects(&mesh, &worker_settings, res, set, &occluding_objects);
                     match bake_cache::load(&key) {
                         Some(entry) if !worker_cancel.load(std::sync::atomic::Ordering::Relaxed) => Ok(Prepared::Cached(entry)),
                         Some(_) => Err("Bake preparation cancelled".into()),
-                        None => bake::prepare_cancellable(&mesh, &worker_settings, set, &worker_cancel)
+                        None => bake::prepare_cancellable_with_objects(&mesh, &worker_settings, set, &occluding_objects, &worker_cancel)
                             .map(|scene| Prepared::Scene(scene, key)),
                     }
                 }
