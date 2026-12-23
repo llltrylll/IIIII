@@ -1022,13 +1022,28 @@ fn denoise_passes(ao_rays: u32) -> u32 {
     }
 }
 
-/// Prepares baking texture set `set` of `low` (its triangles get maps; the
-/// whole mesh occludes).
+/// Prepares baking texture set `set` with every mesh part participating in occlusion.
 pub fn prepare(low: &Mesh, settings: &BakeSettings, set: usize) -> Result<PreparedScene, String> {
+    prepare_with_occluders(low, settings, set, &[])
+}
+
+/// Prepares one texture set while optionally excluding other low-poly texture
+/// sets from the occlusion BVH. The target set is always retained so it can
+/// still receive its own maps. This control applies to low-poly-only bakes;
+/// with a high-poly source, that source remains the occluder.
+pub fn prepare_with_occluders(
+    low: &Mesh,
+    settings: &BakeSettings,
+    set: usize,
+    occluding_sets: &[bool],
+) -> Result<PreparedScene, String> {
     let start = Instant::now();
     let low_tris = low.indices.len() / 3;
     let raster = low.sets.get(set).map_or(0..low_tris as u32, |s| s.tris.clone());
-    let (positions, normals, indices, tri_material, material_count, source, src_objects, tri_color) = match &settings.high_poly {
+    // The raster range indexes the full low-poly mesh. raster_in_bvh is
+    // remapped only if low-poly occluders are filtered out.
+    let mut raster_in_bvh = raster.clone();
+    let (positions, normals, mut indices, mut tri_material, material_count, source, src_objects, mut tri_color) = match &settings.high_poly {
         Some(path) => {
             let hp = HighPoly::load(path, low.center, low.scale)?;
             let objects = (hp.tri_object, hp.objects);
@@ -1049,6 +1064,48 @@ pub fn prepare(low: &Mesh, settings: &BakeSettings, set: usize) -> Result<Prepar
             (positions, normals, low.indices.clone(), tri_material, count, format!("{} (low poly)", low.name), None, low.tri_color.clone())
         }
     };
+
+    // In low-poly-only mode, disabled texture sets stop casting ambient
+    // occlusion onto other sets. The set currently being baked is always
+    // retained, so its own surface can still be rasterized and shaded.
+    if settings.high_poly.is_none() && occluding_sets.iter().any(|&enabled| !enabled) {
+        let kept: Vec<usize> = (0..low_tris)
+            .filter(|&t| {
+                let owner = low.set_of(t as u32);
+                owner == set || occluding_sets.get(owner).copied().unwrap_or(true)
+            })
+            .collect();
+        let target: Vec<u32> = kept
+            .iter()
+            .enumerate()
+            .filter(|(_, &original)| raster.contains(&(original as u32)))
+            .map(|(filtered, _)| filtered as u32)
+            .collect();
+        if target.len() != (raster.end - raster.start) as usize
+            || target.windows(2).any(|pair| pair[1] != pair[0] + 1)
+        {
+            return Err("The selected texture set could not be mapped into the filtered bake scene.".into());
+        }
+        let first = *target.first().ok_or("The selected texture set has no triangles to bake.")?;
+        let last = target.last().copied().unwrap() + 1;
+        raster_in_bvh = first..last;
+
+        let mut filtered_indices = Vec::with_capacity(kept.len() * 3);
+        for &original in &kept {
+            filtered_indices.extend_from_slice(&low.indices[original * 3..original * 3 + 3]);
+        }
+        if tri_material.len() == low_tris {
+            tri_material = kept.iter().map(|&t| tri_material[t]).collect();
+        }
+        if let Some(colors) = tri_color.take() {
+            tri_color = Some(if colors.len() == low_tris {
+                kept.iter().map(|&t| colors[t]).collect()
+            } else {
+                colors
+            });
+        }
+        indices = filtered_indices;
+    }
 
     // Name groups: 1-based per distinct low-poly base name; 0 = unmatched
     // (an unmatched low part sees everything, an unmatched high part is seen
@@ -1234,10 +1291,10 @@ pub fn prepare(low: &Mesh, settings: &BakeSettings, set: usize) -> Result<Prepar
     let low_corners = (settings.high_poly.is_none() && bvh.order.len() < (1 << 24) - 2).then(|| {
         let mut corners = Vec::with_capacity(bvh.order.len() * 3);
         for (slot, &t) in bvh.order.iter().enumerate() {
-            if !raster.contains(&t) {
+            if !raster_in_bvh.contains(&t) {
                 continue;
             }
-            for &i in &low.indices[t as usize * 3..t as usize * 3 + 3] {
+            for &i in &indices[t as usize * 3..t as usize * 3 + 3] {
                 let mut v = low.vertices[i as usize];
                 v.tangent[3] = (slot as f32 + 2.0).copysign(v.tangent[3]);
                 corners.push(v);
@@ -1276,7 +1333,7 @@ pub fn prepare(low: &Mesh, settings: &BakeSettings, set: usize) -> Result<Prepar
         cage,
         cage_reach,
         uv_scale: uv_scale(low, raster.clone()),
-        raster,
+        raster: raster_in_bvh,
     })
 }
 
@@ -2313,6 +2370,23 @@ pub(crate) mod tests {
                 (p.distance(a + e * t) - s.half_width.max(0.0)).max(0.0)
             })
             .fold(f32::MAX, f32::min)
+    }
+
+    #[test]
+    fn disabled_texture_set_stops_occluding_others_but_keeps_its_own_bake() {
+        let mesh = crate::mesh::set_tests::split_plane();
+        let settings = BakeSettings::default();
+        let full = prepare(&mesh, &settings, 0).expect("full scene");
+        let filtered = prepare_with_occluders(&mesh, &settings, 0, &[true, false]).expect("filtered scene");
+
+        assert_eq!(full.triangles, mesh.triangle_count());
+        assert_eq!(filtered.triangles, (mesh.sets[0].tris.end - mesh.sets[0].tris.start) as usize);
+        assert_eq!(filtered.raster, 0..(mesh.sets[0].tris.end - mesh.sets[0].tris.start));
+
+        // When the excluded set itself is being baked, it remains in the BVH
+        // for its own surface, even though it does not occlude the other set.
+        let excluded_target = prepare_with_occluders(&mesh, &settings, 1, &[true, false]).expect("target retained");
+        assert_eq!(excluded_target.triangles, mesh.triangle_count());
     }
 
     #[test]
