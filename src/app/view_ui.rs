@@ -608,6 +608,18 @@ impl PainterApp {
         self.status = "3D and UV views framed to the mesh.".into();
     }
 
+    /// Converts the renderer's consumed rebuild request into visible confirmation.
+    /// The renderer only clears the request after encoding and submitting the
+    /// directional shadow pass, so this cannot report success while it is queued.
+    fn update_shadow_recalculation_feedback(&mut self, ctx: &egui::Context) {
+        if self.shadow_recalculation_feedback_pending && !self.views.shadow_recalculation_pending() {
+            self.shadow_recalculation_feedback_pending = false;
+            self.shadow_recalculation_completed = true;
+            self.status = "Directional shadow map recalculated; GPU pass submitted.".into();
+            ctx.request_repaint();
+        }
+    }
+
     /// One viewport (a dock tab): input, the GPU render at the tab's size,
     /// overlays and the brush cursor.
     pub(super) fn view_pane(&mut self, ui: &mut egui::Ui, kind: ViewKind) {
@@ -690,6 +702,7 @@ impl PainterApp {
                         self.screen_paint_depth_needed(),
                     );
                 }
+                self.update_shadow_recalculation_feedback(ui.ctx());
                 self.drew_3d = true;
                 // Path tracing replaces the 3D view while it's idle. Painting and
                 // the map display modes use the raster view, which reacts instantly.
@@ -974,6 +987,7 @@ impl PainterApp {
                     self.screen_paint_depth_needed(),
                 );
             }
+            self.update_shadow_recalculation_feedback(ctx);
         }
         // Parked Texture Sets can need a full-resolution composite after a
         // switch or property edit. Do not let that background work compete

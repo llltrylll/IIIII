@@ -994,6 +994,10 @@ pub struct PainterApp {
     project_panel_open: bool,
     /// Whether the fixed Lighting sidebar is open in the Paint workspace.
     lighting_panel_open: bool,
+    /// A manual shadow-map rebuild was requested and awaits a submitted GPU pass.
+    shadow_recalculation_feedback_pending: bool,
+    /// The most recent manual shadow-map rebuild completed its render submission.
+    shadow_recalculation_completed: bool,
     /// Technical report panel and user-selected status-bar metrics.
     technical_ui: technical_ui::TechnicalUi,
     /// A 3D view drew this frame (else its depth is rendered offscreen).
@@ -1287,6 +1291,24 @@ fn sample_stroke_segment(
     let last = start + dir * (travelled - step);
     let last_pressure = samples.last().map_or(pressure_start, |sample| sample.1);
     (samples, last, last_pressure)
+}
+
+/// Adds the final pointer position when a stroke ends between regular spacing
+/// intervals. This closes the small unpainted tail without increasing spacing
+/// or stamp counts during normal pointer movement.
+fn flush_stroke_endpoint(
+    samples: &mut Vec<(Vec2, f32)>,
+    last: Vec2,
+    last_pressure: f32,
+    endpoint: Vec2,
+    endpoint_pressure: f32,
+) -> (Vec2, f32) {
+    if endpoint.is_finite() && endpoint.distance(last) > 0.5 {
+        samples.push((endpoint, endpoint_pressure));
+        (endpoint, endpoint_pressure)
+    } else {
+        (last, last_pressure)
+    }
 }
 
 /// Offset behind the brush for a smear sample. Long discontinuities are
@@ -2634,6 +2656,8 @@ impl PainterApp {
             docks: { let _s = crate::startup_trace::span("new: Docks::load"); dock::Docks::load() },
             project_panel_open: false,
             lighting_panel_open: false,
+            shadow_recalculation_feedback_pending: false,
+            shadow_recalculation_completed: false,
             technical_ui: technical_ui::TechnicalUi::load(),
             drew_3d: false,
             view_framed_mesh_id: None,
@@ -6178,6 +6202,17 @@ impl PainterApp {
     }
 
     fn continue_stroke(&mut self, at: Vec2) {
+        self.continue_stroke_internal(at, false);
+    }
+
+    /// Flushes the residual segment to the last stabilized pointer position
+    /// before the undo entry is finalized.
+    fn flush_stroke_endpoint(&mut self) {
+        let Some(endpoint) = self.stroke.as_ref().map(|stroke| stroke.lazy) else { return };
+        self.continue_stroke_internal(endpoint, true);
+    }
+
+    fn continue_stroke_internal(&mut self, at: Vec2, flush_endpoint: bool) {
         let pressure = self.pressure;
         let ppp = self.ppp;
         let radius = (self.brush.size * 0.5 * ppp).max(0.5);
@@ -6210,8 +6245,13 @@ impl PainterApp {
             let step = (spacing * minimum_radius * 2.0).max(0.25);
             let direction = (at - s.last).normalize_or_zero();
 
-            let (points, last, last_pressure) =
+            let (mut points, sampled_last, sampled_pressure) =
                 sample_stroke_segment(s.last, at, s.pressure, pressure, step);
+            let (last, last_pressure) = if flush_endpoint {
+                flush_stroke_endpoint(&mut points, sampled_last, sampled_pressure, at, pressure)
+            } else {
+                (sampled_last, sampled_pressure)
+            };
             if points.is_empty() {
                 return;
             }
@@ -6247,6 +6287,9 @@ impl PainterApp {
     }
 
     fn end_stroke(&mut self) {
+        if matches!(self.tool, Tool::Paint | Tool::Eraser | Tool::Smear) {
+            self.flush_stroke_endpoint();
+        }
         if let Some(s) = self.stroke.take() {
             if matches!(self.tool, Tool::Paint | Tool::Eraser) {
                 self.line_anchor = Some(LineAnchor { view: s.view, at: s.last, key: self.view_key(s.view) });
@@ -6784,6 +6827,27 @@ mod brush_stroke_sampling_tests {
             sample_stroke_segment(last, Vec2::new(2.0, 0.0), pressure, 0.8, 0.5);
         assert_eq!(second.len(), 2);
         assert!((first.last().unwrap().0.distance(second[0].0) - 0.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn stroke_release_flushes_only_the_unstamped_endpoint() {
+        let endpoint = Vec2::new(1.1, 0.0);
+        let (mut samples, last, last_pressure) =
+            sample_stroke_segment(Vec2::ZERO, endpoint, 0.2, 0.8, 0.5);
+        assert_eq!(samples.len(), 2);
+        let (last, pressure) =
+            flush_stroke_endpoint(&mut samples, last, last_pressure, endpoint, 0.8);
+        assert_eq!(samples.len(), 3);
+        assert_eq!(samples.last().unwrap().0, endpoint);
+        assert_eq!(last, endpoint);
+        assert_eq!(pressure, 0.8);
+
+        let count = samples.len();
+        let (same_last, same_pressure) =
+            flush_stroke_endpoint(&mut samples, last, pressure, endpoint, 0.8);
+        assert_eq!(samples.len(), count, "a fully flushed endpoint must not be stamped twice");
+        assert_eq!(same_last, endpoint);
+        assert_eq!(same_pressure, 0.8);
     }
 
     #[test]

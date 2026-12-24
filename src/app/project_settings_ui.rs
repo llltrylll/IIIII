@@ -214,14 +214,22 @@ impl PainterApp {
             );
             if ui.add_enabled(self.view.key.on, egui::Button::new("Recalculate shadow map")).clicked() {
                 self.views.request_shadow_recalculation();
-                self.status = "Shadow map rebuild queued. The next 3D viewport frame will execute it.".into();
+                self.shadow_recalculation_feedback_pending = true;
+                self.shadow_recalculation_completed = false;
+                self.status = "Shadow-map rebuild requested; waiting for the 3D GPU pass.".into();
                 ui.ctx().request_repaint();
             }
             if self.views.shadow_recalculation_pending() {
                 ui.label(
-                    egui::RichText::new("Rebuild pending: show the 3D viewport to execute the shadow pass.")
+                    egui::RichText::new("Rebuild pending: waiting for the 3D viewport GPU pass.")
                         .small()
                         .color(theme::ACCENT),
+                );
+            } else if self.shadow_recalculation_completed {
+                ui.label(
+                    egui::RichText::new("Shadow map recalculated and submitted to the GPU.")
+                        .small()
+                        .color(theme::SUCCESS),
                 );
             }
             if !self.view.key.on {
