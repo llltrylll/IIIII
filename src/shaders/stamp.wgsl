@@ -107,6 +107,31 @@ fn subpixel_depth_slack(
     return clamp(0.5 * (abs(grad_x) + abs(grad_y)), 0.0, 0.01);
 }
 
+// NDC depth change per actual viewport pixel for the triangle being rasterized
+// in UV space. The GL visibility pass samples one depth value at the pixel
+// center, so it must compare against the triangle's depth at that same point.
+fn screen_ndc_depth_gradient(
+    clip: vec4<f32>,
+    ndc: vec3<f32>,
+    world_dx: vec3<f32>,
+    world_dy: vec3<f32>,
+) -> vec3<f32> {
+    let clip_dx = u.view_proj * vec4<f32>(world_dx, 0.0);
+    let clip_dy = u.view_proj * vec4<f32>(world_dy, 0.0);
+    let inv_w2 = 1.0 / (clip.w * clip.w);
+    let ndc_dx = (clip_dx.xyz * clip.w - clip.xyz * clip_dx.w) * inv_w2;
+    let ndc_dy = (clip_dy.xyz * clip.w - clip.xyz * clip_dy.w) * inv_w2;
+    let screen_dx = vec2<f32>(ndc_dx.x * u.view.x * 0.5, -ndc_dx.y * u.view.y * 0.5);
+    let screen_dy = vec2<f32>(ndc_dy.x * u.view.x * 0.5, -ndc_dy.y * u.view.y * 0.5);
+    let det = screen_dx.x * screen_dy.y - screen_dx.y * screen_dy.x;
+    if (abs(det) <= 1e-12) {
+        return vec3<f32>(0.0);
+    }
+    let grad_x = (ndc_dx.z * screen_dy.y - ndc_dy.z * screen_dx.y) / det;
+    let grad_y = (screen_dx.x * ndc_dy.z - screen_dy.x * ndc_dx.z) / det;
+    return vec3<f32>(grad_x, grad_y, 1.0);
+}
+
 // Where a surface point lands on screen, if the 3D camera sees it (z = how
 // squarely it faces the camera, 0 when hidden).
 // Original position-map screen projection. Keep its sampling and depth
