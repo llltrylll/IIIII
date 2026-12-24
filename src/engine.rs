@@ -4751,7 +4751,14 @@ impl Engine {
                 pass.draw(0..3, 0..1);
             }
         }
-        self.encode_apply_with_mode(&mut encoder, paint, mode, profile.as_ref(), frame_scissors.as_deref());
+        self.encode_apply_with_mode(
+            &mut encoder,
+            paint,
+            mode,
+            profile.as_ref(),
+            frame_scissors.as_deref(),
+            screen_mesh.is_some() && su.proj[0] < 0.5 && matches!(mode, PaintMode::Paint),
+        );
         self.queue.submit([encoder.finish()]);
         if let Some(before) = before {
             before.request_map();
@@ -4896,7 +4903,7 @@ impl Engine {
         profile: Option<&GpuStrokeProfileResources>,
         scissors: Option<&[[u32; 4]]>,
     ) {
-        self.encode_apply_with_mode(encoder, paint, PaintMode::Paint, profile, scissors);
+        self.encode_apply_with_mode(encoder, paint, PaintMode::Paint, profile, scissors, false);
     }
 
     /// Applies paint, clone or smear behavior against the current frame snapshot.
@@ -4907,6 +4914,7 @@ impl Engine {
         mode: PaintMode,
         profile: Option<&GpuStrokeProfileResources>,
         scissors: Option<&[[u32; 4]]>,
+        repair_screen_coverage: bool,
     ) {
         let Some(active) = &self.active else { return };
         let (target, channels, layer_id) = (active.target, active.channels.clone(), active.layer_id);
@@ -4925,7 +4933,7 @@ impl Engine {
             e: [m.emission[0], m.emission[1], m.emission[2], ch[EMISSION]],
             s: [m.specular, ch[SPECULAR], ch[NORMAL], 0.0],
             k: match mode {
-                PaintMode::Paint => [0.0; 4],
+                PaintMode::Paint => [0.0, 0.0, 0.0, if repair_screen_coverage { 1.0 } else { 0.0 }],
                 PaintMode::Smear([x, y]) => [2.0, x, y, 0.0],
             },
         };

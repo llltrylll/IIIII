@@ -790,6 +790,12 @@ fn vs_shadow(v: VIn) -> @builtin(position) vec4<f32> {
     return g.light_vp * vec4<f32>(v.pos, 1.0);
 }
 
+// OpenGL fallback: write normalized shadow depth into an RGBA8 color target.
+@fragment
+fn fs_shadow_gl(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+    return vec4<f32>(pack_depth24(position.z), 1.0);
+}
+
 // ------------------------------------------------------------------ 3D overlays
 
 struct OverlayOut {

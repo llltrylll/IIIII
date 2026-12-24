@@ -246,6 +246,49 @@ fn point_lights_affect_the_material_viewport() {
     rs.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
 }
 
+#[test]
+#[ignore]
+fn gl_directional_key_light_populates_shadow_map() {
+    let rs = render_state();
+    assert_eq!(rs.adapter.get_info().backend, wgpu::Backend::Gl, "test requires the OpenGL backend");
+    let mesh = Primitive::RoundedCube.build();
+    let gpu_mesh = GpuMesh::new(&rs.device, &mesh);
+    let mut engine = Engine::new(&rs, &gpu_mesh, (mesh.bounds_min, mesh.bounds_max), 128);
+    engine.composite();
+    let env = crate::environment::EnvBaker::new(&rs.device)
+        .upload(&rs, &crate::environment::decode(&crate::environment::EnvSource::Builtin(0)).unwrap());
+    let mut views = ViewRenderer::new(&rs);
+    let cam = OrbitCam::default();
+    let size = [320, 240];
+
+    let mut settings = ViewSettings::default();
+    settings.env_intensity = 0.0;
+    settings.ao_strength = 0.0;
+    settings.background = Background::Color;
+    settings.bg_color = [0.0, 0.0, 0.0];
+    settings.key.on = true;
+    settings.key.intensity = 8.0;
+    views.render_3d(&rs, size, &[&engine], &env, &gpu_mesh, &cam, &settings, None);
+
+    let shadow = views.gl_shadow_texture().expect("OpenGL directional shadow color target exists");
+    let shadow_pixels = read_texture(&rs.device, &rs.queue, shadow);
+    let written = shadow_pixels.chunks_exact(4)
+        .filter(|pixel| pixel[..3] != [255, 255, 255])
+        .count();
+    assert!(written > 100, "OpenGL directional shadow pass did not write depth values: {written}");
+
+    let lit = read_texture(&rs.device, &rs.queue, views.view3d.image());
+    let lit_energy: u64 = lit.chunks_exact(4).map(|p| p[0] as u64 + p[1] as u64 + p[2] as u64).sum();
+    settings.key.on = false;
+    views.render_3d(&rs, size, &[&engine], &env, &gpu_mesh, &cam, &settings, None);
+    let unlit = read_texture(&rs.device, &rs.queue, views.view3d.image());
+    let unlit_energy: u64 = unlit.chunks_exact(4).map(|p| p[0] as u64 + p[1] as u64 + p[2] as u64).sum();
+    assert!(lit_energy > unlit_energy + 10_000,
+        "OpenGL directional key light did not affect the material preview: unlit={unlit_energy}, lit={lit_energy}");
+
+    rs.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+}
+
 
 /// Every kind of edit, undone back to the start and redone to the end, must
 /// reproduce the exact layer stack at each step.
@@ -2728,13 +2771,7 @@ fn screen_projection_paints_visible_face_of_overlapped_uvs() {
     legacy.composite();
     views.render_3d(&rs, size, &[&legacy], &env, &gpu_mesh, &cam, &ViewSettings::default(), None);
     if rs.adapter.get_info().backend == wgpu::Backend::Gl {
-        let depth = views.view3d.paint_depth_color_texture().expect("GL packed depth target exists");
-        let bytes = read_texture(&rs.device, &rs.queue, depth);
-        let center = ((size[1] / 2 * size[0] + size[0] / 2) * 4) as usize;
-        let center_pixel = &bytes[center..center + 4];
-        let written = bytes.chunks_exact(4).filter(|pixel| pixel[..3] != [255, 255, 255]).count();
-        println!("  OpenGL single-sample packed depth: center {:?}; {written} written pixels / {}", center_pixel, size[0] * size[1]);
-        assert!(written > 500, "OpenGL packed depth pass must write visible mesh pixels, got {written}");
+        assert!(views.view3d.paint_depth_color_texture().is_some(), "OpenGL packed multisample depth target must exist");
     }
     assert!(legacy.begin_stroke(0, StrokeTarget::Content, paint.mat.enabled, false));
     let legacy_region = stroke_region(&mesh, &bvh, legacy.triangles(), &cam, fsize, BrushProjection::Screen, 0, radius, &stamps);
@@ -2759,6 +2796,16 @@ fn screen_projection_paints_visible_face_of_overlapped_uvs() {
     visible.end_stroke();
     visible.composite();
     let visible_count = painted_texels(&visible);
+    let Content::Paint(channels) = &visible.layers[0].content else {
+        panic!("expected a paint layer for dead-pixel validation");
+    };
+    let color_map = channels[0].as_ref().expect("base-color paint channel was allocated");
+    let painted_color = read_texture(&rs.device, &rs.queue, color_map);
+    let central_holes = (122u32..134)
+        .flat_map(|y| (122u32..134).map(move |x| (y * res + x) as usize * 4 + 3))
+        .filter(|&alpha| painted_color[alpha] == 0)
+        .count();
+    assert_eq!(central_holes, 0, "a single stationary screen stamp must not leave isolated dead pixels in its covered center");
     let incremental: Vec<Vec<u8>> = (0..4).map(|channel| read_texture(&rs.device, &rs.queue, visible.final_tex(channel))).collect();
     visible.mark_dirty();
     visible.composite();

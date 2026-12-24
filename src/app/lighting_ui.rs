@@ -50,6 +50,11 @@ impl PainterApp {
                 .small()
                 .color(theme::TEXT_DIM),
         );
+        ui.label(
+            egui::RichText::new("Lighting affects the Material view; raw map views remain unlit.")
+                .small()
+                .color(theme::TEXT_DIM),
+        );
 
         section(ui, "Environment");
         slider(ui, "Intensity", &mut self.view.env_intensity, 0.0..=5.0);
@@ -68,6 +73,13 @@ impl PainterApp {
         slider(ui, "Elevation", &mut self.view.key.elevation, -89.0..=89.0);
         slider(ui, "Intensity", &mut self.view.key.intensity, 0.0..=8.0);
         labeled(ui, "Color", |ui| color_edit(ui, &mut self.view.key.color));
+        if ui.button("Recalculate lighting").on_hover_text(
+            "Forces the directional shadow map and 3D lighting preview to be rebuilt on the next frame.",
+        ).clicked() {
+            self.views.invalidate_shadow();
+            self.status = "Directional lighting and shadow map queued for recalculation.".into();
+            ui.ctx().request_repaint();
+        }
 
         section(ui, "Point lights");
         ui.checkbox(&mut self.show_point_light_markers, "Show light markers in 3D view");

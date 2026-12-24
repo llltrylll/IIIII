@@ -593,8 +593,8 @@ struct Globals {
 }
 
 /// OpenGL adapters commonly expose only 16 sampled fragment textures.
-/// The full viewport layout has 17; omit the comparison shadow map only on GL.
-/// Key lighting remains active, but without cast shadows on this backend.
+/// OpenGL exposes fewer sampled fragment textures. Its directional shadow
+/// depth is packed into the existing world-position binding for Material mode.
 fn view_shader_source(gl_depth_color: bool, manual_srgb_decode: bool) -> String {
     let mut source = include_str!("shaders/view.wgsl").to_owned();
     if !gl_depth_color {
@@ -629,7 +629,36 @@ fn view_shader_source(gl_depth_color: bool, manual_srgb_decode: bool) -> String 
     let start = source.find(SHADOW_START).expect("key shadow function must exist");
     let tail = &source[start..];
     let end = tail.find(SHADOW_END).expect("key shadow function terminator must exist") + 2;
-    source.replace_range(start..start + end, "fn key_shadow(p: vec3<f32>, gn: vec3<f32>) -> f32 {\n    return 1.0;\n}");
+    let packed_shadow = r#"fn key_shadow(p: vec3<f32>, gn: vec3<f32>) -> f32 {
+    // Custom graph previews keep the real world-position map in this slot.
+    if (g.bg2.w > 0.5) {
+        return 1.0;
+    }
+    let dimensions = textureDimensions(t_wpos);
+    let light_dir = normalize(g.sun.xyz);
+    let slope = 1.0 - clamp(dot(gn, light_dir), 0.0, 1.0);
+    let q = g.light_vp * vec4<f32>(p + gn * (0.004 + 0.01 * slope), 1.0);
+    let ndc = q.xyz / q.w;
+    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    if (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) || ndc.z < 0.0 || ndc.z > 1.0) {
+        return 1.0;
+    }
+    let base = vec2<i32>(uv * vec2<f32>(dimensions));
+    let max_coord = vec2<i32>(dimensions) - 1;
+    var lit = 0.0;
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+            let coord = clamp(base + vec2<i32>(x, y), vec2<i32>(0), max_coord);
+            let encoded = textureLoad(t_wpos, coord, 0).rgb;
+            let bytes = vec3<u32>(round(clamp(encoded, vec3<f32>(0.0), vec3<f32>(1.0)) * 255.0));
+            let packed = (bytes.x << 16u) | (bytes.y << 8u) | bytes.z;
+            let stored_depth = f32(packed) / 16777215.0;
+            lit += select(0.0, 1.0, ndc.z <= stored_depth + 0.0008);
+        }
+    }
+    return lit / 9.0;
+}"#;
+    source.replace_range(start..start + end, packed_shadow);
     source
 }
 
@@ -908,6 +937,7 @@ struct ViewBindGroupKey {
     engine: (u64, u32, [usize; crate::engine::ACCUM], u64, u64),
     environment: u64,
     slot: usize,
+    gl_shadow: bool,
 }
 
 struct CachedViewBindGroup {
@@ -1078,6 +1108,8 @@ pub struct ViewRenderer {
     shadow: wgpu::RenderPipeline,
     shadow_bgl: wgpu::BindGroupLayout,
     shadow_map: Tex,
+    /// OpenGL's packed depth color map; Vulkan samples the native depth texture.
+    shadow_color: Option<Tex>,
     shadow_sampler: wgpu::Sampler,
     /// GL uses a single-sample 3D target on integrated GPUs; Vulkan keeps 4x MSAA.
     view_samples: u32,
@@ -1308,39 +1340,67 @@ impl ViewRenderer {
             label: Some("key shadow"),
             entries: &[gpu::uniform_entry(0, false)],
         });
+        let shadow_color_target = Some(wgpu::ColorTargetState {
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            blend: None,
+            write_mask: wgpu::ColorWrites::ALL,
+        });
+        let shadow_targets = [shadow_color_target];
+        let shadow_fragment = gl_depth_color.then_some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some("fs_shadow_gl"),
+            compilation_options: Default::default(),
+            targets: &shadow_targets,
+        });
         let shadow = {
             let _trace = crate::startup_trace::span("viewport render pipeline: key shadow");
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("key shadow"),
-            layout: Some(&gpu::layout(device, &shadow_bgl)),
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("vs_shadow"),
-                compilation_options: Default::default(),
-                buffers: &vb,
-            },
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
-                stencil: Default::default(),
-                bias: wgpu::DepthBiasState { constant: 2, slope_scale: 2.0, clamp: 0.0 },
-            }),
-            multisample: Default::default(),
-            fragment: None,
-            multiview_mask: None,
-            cache: None,
+                label: Some("key shadow"),
+                layout: Some(&gpu::layout(device, &shadow_bgl)),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some("vs_shadow"),
+                    compilation_options: Default::default(),
+                    buffers: &vb,
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Less),
+                    stencil: Default::default(),
+                    bias: wgpu::DepthBiasState { constant: 2, slope_scale: 2.0, clamp: 0.0 },
+                }),
+                multisample: Default::default(),
+                fragment: shadow_fragment,
+                multiview_mask: None,
+                cache: None,
             })
+        };
+        let shadow_size = if gl_depth_color { 1024 } else { SHADOW_SIZE };
+        let shadow_depth_usage = if gl_depth_color {
+            wgpu::TextureUsages::RENDER_ATTACHMENT
+        } else {
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING
         };
         let shadow_map = Tex::new(
             device,
             "key shadow map",
-            SHADOW_SIZE,
-            SHADOW_SIZE,
+            shadow_size,
+            shadow_size,
             DEPTH_FORMAT,
-            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            shadow_depth_usage,
         );
+        let shadow_color = gl_depth_color.then(|| Tex::new_without_srgb_view(
+            device,
+            "key shadow packed OpenGL",
+            shadow_size,
+            shadow_size,
+            wgpu::TextureFormat::Rgba8Unorm,
+            wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC,
+        ));
         let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("key shadow"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -1379,6 +1439,7 @@ impl ViewRenderer {
             shadow,
             shadow_bgl,
             shadow_map,
+            shadow_color,
             shadow_sampler,
             view_samples,
             shadow_key: None,
@@ -1507,10 +1568,15 @@ impl ViewRenderer {
         })
     }
 
-    fn bind_group(&self, device: &wgpu::Device, engine: &Engine, env: &Environment, globals: &wgpu::Buffer) -> wgpu::BindGroup {
+    fn bind_group(&self, device: &wgpu::Device, engine: &Engine, env: &Environment, globals: &wgpu::Buffer, gl_shadow: bool) -> wgpu::BindGroup {
         fn v(view: &wgpu::TextureView) -> wgpu::BindingResource<'_> {
             wgpu::BindingResource::TextureView(view)
         }
+        let world_position_view = if gl_shadow {
+            &self.shadow_color.as_ref().expect("OpenGL shadow color target exists").view
+        } else {
+            &engine.surface_maps().0.view
+        };
         let mut entries = vec![
             wgpu::BindGroupEntry { binding: 0, resource: globals.as_entire_binding() },
             wgpu::BindGroupEntry { binding: 1, resource: v(engine.final_tex(0).srgb()) },
@@ -1525,7 +1591,7 @@ impl ViewRenderer {
             wgpu::BindGroupEntry { binding: 19, resource: v(engine.custom_maps_view()) },
             wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::Sampler(&self.sampler) },
             wgpu::BindGroupEntry { binding: 11, resource: v(&engine.surface_maps().1.view) },
-            wgpu::BindGroupEntry { binding: 12, resource: v(&engine.surface_maps().0.view) },
+            wgpu::BindGroupEntry { binding: 12, resource: v(world_position_view) },
             wgpu::BindGroupEntry { binding: 13, resource: v(&env.radiance) },
             wgpu::BindGroupEntry { binding: 14, resource: wgpu::BindingResource::Sampler(&self.env_sampler) },
             wgpu::BindGroupEntry { binding: 15, resource: env.sh.as_entire_binding() },
@@ -1618,6 +1684,11 @@ impl ViewRenderer {
             Vec4::new(0.0, 0.0, -near / (far - near), 1.0),
         );
         proj * view
+    }
+
+    #[cfg(test)]
+    pub(crate) fn gl_shadow_texture(&self) -> Option<&Tex> {
+        self.shadow_color.as_ref()
     }
 
     /// Invalidates the cached key-light shadow map after replacing the mesh buffers.
@@ -1831,14 +1902,19 @@ impl ViewRenderer {
             g.clip[1] = camera_far;
             rs.queue.write_buffer(&self.globals[k + 1], 0, bytemuck::bytes_of(&g));
 
+            let gl_shadow = self.view3d.gl_depth_color
+                && settings.key.on
+                && settings.mode == ViewMode::Material
+                && self.custom_mesh.is_none();
             let key = ViewBindGroupKey {
                 engine: engine.viewport_binding_identity(),
                 environment: env.id,
                 slot: k,
+                gl_shadow,
             };
             let stale = self.view_bind_groups[k].as_ref().is_none_or(|cached| cached.key != key);
             if stale {
-                let bind_group = self.bind_group(&rs.device, engine, env, &self.globals[k + 1]);
+                let bind_group = self.bind_group(&rs.device, engine, env, &self.globals[k + 1], gl_shadow);
                 self.view_bind_groups[k] = Some(CachedViewBindGroup { key, bind_group });
             }
         }
@@ -1911,7 +1987,7 @@ impl ViewRenderer {
             self.paint_depth_key = None;
         }
 
-        if settings.key.on && !self.view3d.gl_depth_color {
+        if settings.key.on {
             Self::shadow_cache_key(engines[0], mesh, shown, settings, hidden_objects, &mut self.shadow_key_scratch);
             if self.shadow_key.as_ref() != Some(&self.shadow_key_scratch) {
                 self.shadow_key.get_or_insert_with(Vec::new).clone_from(&self.shadow_key_scratch);
@@ -1920,9 +1996,20 @@ impl ViewRenderer {
                     layout: &self.shadow_bgl,
                     entries: &[wgpu::BindGroupEntry { binding: 0, resource: self.globals[1].as_entire_binding() }],
                 });
+                let shadow_color_attachments = self.shadow_color.as_ref().map(|color| {
+                    vec![Some(wgpu::RenderPassColorAttachment {
+                        view: &color.view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })]
+                }).unwrap_or_default();
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("key shadow"),
-                    color_attachments: &[],
+                    color_attachments: &shadow_color_attachments,
                     depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                         view: &self.shadow_map.view,
                         depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
@@ -2134,10 +2221,11 @@ impl ViewRenderer {
             engine: engine.viewport_binding_identity(),
             environment: env.id,
             slot: usize::MAX,
+            gl_shadow: false,
         };
         let stale = self.view2d_bind_group.as_ref().is_none_or(|cached| cached.key != bind_key);
         if stale {
-            let bind_group = self.bind_group(&rs.device, engine, env, &self.globals[0]);
+            let bind_group = self.bind_group(&rs.device, engine, env, &self.globals[0], false);
             self.view2d_bind_group = Some(CachedViewBindGroup { key: bind_key, bind_group });
         }
         let bg = &self.view2d_bind_group.as_ref().expect("the UV view needs a bind group").bind_group;
