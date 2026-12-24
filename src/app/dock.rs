@@ -45,7 +45,7 @@ impl Pane {
             Pane::TextureSet => (i::GRID_FOUR, "Texture Set"),
             Pane::Preview => (i::APERTURE, "Preview"),
             Pane::Shelf => (i::IMAGES, "Shelf"),
-            Pane::Lighting => (i::LIGHTBULB, "Project Lighting"),
+            Pane::Lighting => (i::LIGHTBULB, "Lighting"),
             Pane::DesignView => (i::CUBE, "3D View"),
             Pane::Graph => (i::SPARKLE, "Graph"),
             Pane::NodeSettings => (i::GEAR, "Node"),

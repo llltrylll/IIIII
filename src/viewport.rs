@@ -2489,7 +2489,9 @@ mod gl_view_shader_tests {
         let gl = view_shader_source(true, true);
         assert!(!gl.contains("@binding(16) var shadow_map"));
         assert!(!gl.contains("@binding(17) var shadow_samp"));
-        assert!(gl.contains("fn key_shadow(p: vec3<f32>, gn: vec3<f32>) -> f32 {\n    return 1.0;"));
+        assert!(gl.contains("fn key_shadow(p: vec3<f32>, gn: vec3<f32>) -> f32 {"));
+        assert!(gl.contains("let encoded = textureLoad(t_wpos, coord, 0).rgb;"));
+        assert!(gl.contains("return lit / 9.0;"));
         assert!(gl.contains("var t_spec: texture_2d<f32>"));
         assert!(gl.contains("var t_wnrm: texture_2d<f32>"));
         assert!(gl.contains("var t_wpos: texture_2d<f32>"));

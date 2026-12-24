@@ -31,16 +31,9 @@ impl PainterApp {
     }
 
     pub(super) fn lighting_panel(&mut self, ui: &mut egui::Ui) {
-        ui.label(
-            egui::RichText::new("Lighting controls now live in Project Settings → Scene Lighting.")
-                .small()
-                .color(theme::TEXT_DIM),
-        );
-        if ui.button("Open Project Settings").clicked() {
-            self.project_panel_open = true;
-            self.technical_ui.open = false;
-            self.technical_ui.save();
-        }
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| self.lighting_settings(ui));
     }
 
     pub(super) fn lighting_settings(&mut self, ui: &mut egui::Ui) {
@@ -73,11 +66,11 @@ impl PainterApp {
         slider(ui, "Elevation", &mut self.view.key.elevation, -89.0..=89.0);
         slider(ui, "Intensity", &mut self.view.key.intensity, 0.0..=8.0);
         labeled(ui, "Color", |ui| color_edit(ui, &mut self.view.key.color));
-        if ui.button("Recalculate lighting").on_hover_text(
-            "Forces the directional shadow map and 3D lighting preview to be rebuilt on the next frame.",
+        if ui.button("Rebuild shadow map").on_hover_text(
+            "Forces a new directional shadow pass and redraws the 3D Material viewport. This does not bake lighting into texture maps.",
         ).clicked() {
             self.views.invalidate_shadow();
-            self.status = "Directional lighting and shadow map queued for recalculation.".into();
+            self.status = "Directional shadow refresh sent to the 3D viewport.".into();
             ui.ctx().request_repaint();
         }
 

@@ -129,48 +129,11 @@ fn over_rgb(b: vec4<f32>, v: vec3<f32>, m: f32, erase: bool) -> vec4<f32> {
 }
 
 
- // Repair isolated screen-brush coverage gaps after UV rasterization.
- // Original island texels have position alpha 1; dilated padding stays below 0.9.
- // Neighbours must also be original island texels with a similar surface normal.
- fn effective_stroke(c: vec2<i32>) -> f32 {
-     let center = textureLoad(stroke, c, 0).r;
-     if (u.k.w < 0.5 || center > 1e-4) {
-         return center;
-     }
-     let dimensions = vec2<i32>(textureDimensions(stroke));
-     let center_pos = textureLoad(pos_map, c, 0);
-     if (center_pos.a < 0.9) {
-         return center;
-     }
-     let center_normal = normalize(textureLoad(nrm_map, c, 0).xyz * 2.0 - 1.0);
-     var coverage_sum = 0.0;
-     var neighbours = 0u;
-     for (var y = -1; y <= 1; y++) {
-         for (var x = -1; x <= 1; x++) {
-             if (x == 0 && y == 0) { continue; }
-             let q = c + vec2<i32>(x, y);
-             if (any(q < vec2<i32>(0)) || any(q >= dimensions)) { continue; }
-             let neighbour_coverage = textureLoad(stroke, q, 0).r;
-             if (neighbour_coverage <= 1e-4) { continue; }
-             let neighbour_pos = textureLoad(pos_map, q, 0);
-             if (neighbour_pos.a < 0.9) { continue; }
-             let neighbour_normal = normalize(textureLoad(nrm_map, q, 0).xyz * 2.0 - 1.0);
-             if (dot(center_normal, neighbour_normal) >= 0.82) {
-                 coverage_sum += neighbour_coverage;
-                 neighbours += 1u;
-             }
-         }
-     }
-     if (neighbours >= 5u) {
-         return coverage_sum / f32(neighbours);
-     }
-     return center;
- }
  
 @fragment
 fn fs_paint(in: FsOut) -> PaintOut {
     let c = vec2<i32>(in.pos.xy);
-    let m = effective_stroke(c) * u.p.x * grain(c);
+    let m = textureLoad(stroke, c, 0).r * u.p.x * grain(c);
     let erase = u.p.y > 0.5;
     var out: PaintOut;
     if (u.ch.x > 0.5) {

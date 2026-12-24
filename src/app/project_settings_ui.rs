@@ -349,13 +349,6 @@ impl PainterApp {
                 }
             }
 
-            ui.add_space(14.0);
-            self.brush_settings(ui);
-
-            ui.add_space(14.0);
-            section(ui, "Scene Lighting");
-            self.lighting_settings(ui);
-
             if let Some(ch) = disable_channel {
                 self.pending_channel_disable = Some(ch);
             }

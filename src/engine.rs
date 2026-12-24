@@ -1293,13 +1293,13 @@ fn unpack_depth24(packed: vec4<f32>) -> f32 {
 
     const POSITION_LOAD: &str = r#"let scene = textureLoad(depth_map, sp, 0);
         if (lin_depth(ndc.z) > lin_depth(scene) * 1.01 + 0.005) {"#;
-    const POSITION_LOAD_GL: &str = r#"let scene = unpack_depth24(textureLoad(depth_map, sp, 0)) * u.clip.y;
+    const POSITION_LOAD_GL: &str = r#"let scene = lin_depth(unpack_depth24(textureLoad(depth_map, sp, 0)));
         if (lin_depth(ndc.z) > scene * 1.01 + 0.005) {"#;
     assert_eq!(source.matches(POSITION_LOAD).count(), 1, "stamp position depth load must remain unique");
     source = source.replacen(POSITION_LOAD, POSITION_LOAD_GL, 1);
 
     const SAMPLE_LOAD: &str = "let sample_depth = lin_depth(textureLoad(depth_map, sp, i32(sample)));";
-    const SAMPLE_LOAD_GL: &str = "let sample_depth = unpack_depth24(textureLoad(depth_map, sp, i32(sample))) * u.clip.y;";
+    const SAMPLE_LOAD_GL: &str = "let sample_depth = lin_depth(unpack_depth24(textureLoad(depth_map, sp, i32(sample))));";
     assert_eq!(source.matches(SAMPLE_LOAD).count(), 1, "stamp MSAA sample load must remain unique");
     source = source.replacen(SAMPLE_LOAD, SAMPLE_LOAD_GL, 1);
     source
@@ -1316,7 +1316,8 @@ mod stamp_shader_variant_tests {
         assert!(source.contains("var depth_map: texture_multisampled_2d<f32>;"));
         assert!(!source.contains("var depth_map: texture_depth_multisampled_2d;"));
         assert!(source.contains("textureNumSamples(depth_map)"));
-        assert_eq!(source.matches("unpack_depth24(textureLoad(depth_map").count(), 2);
+        assert_eq!(source.matches("lin_depth(unpack_depth24(textureLoad(depth_map").count(), 2);
+        assert!(!source.contains("unpack_depth24(textureLoad(depth_map, sp, i32(sample))) * u.clip.y"));
         assert!(source.contains("visibility = f32(visible_samples) / f32(sample_count);"));
 
         let full = format!("{}\n{}", include_str!("shaders/common.wgsl"), source);
@@ -4757,7 +4758,6 @@ impl Engine {
             mode,
             profile.as_ref(),
             frame_scissors.as_deref(),
-            screen_mesh.is_some() && su.proj[0] < 0.5 && matches!(mode, PaintMode::Paint),
         );
         self.queue.submit([encoder.finish()]);
         if let Some(before) = before {
@@ -4903,7 +4903,7 @@ impl Engine {
         profile: Option<&GpuStrokeProfileResources>,
         scissors: Option<&[[u32; 4]]>,
     ) {
-        self.encode_apply_with_mode(encoder, paint, PaintMode::Paint, profile, scissors, false);
+        self.encode_apply_with_mode(encoder, paint, PaintMode::Paint, profile, scissors);
     }
 
     /// Applies paint, clone or smear behavior against the current frame snapshot.
@@ -4914,7 +4914,6 @@ impl Engine {
         mode: PaintMode,
         profile: Option<&GpuStrokeProfileResources>,
         scissors: Option<&[[u32; 4]]>,
-        repair_screen_coverage: bool,
     ) {
         let Some(active) = &self.active else { return };
         let (target, channels, layer_id) = (active.target, active.channels.clone(), active.layer_id);
@@ -4933,7 +4932,7 @@ impl Engine {
             e: [m.emission[0], m.emission[1], m.emission[2], ch[EMISSION]],
             s: [m.specular, ch[SPECULAR], ch[NORMAL], 0.0],
             k: match mode {
-                PaintMode::Paint => [0.0, 0.0, 0.0, if repair_screen_coverage { 1.0 } else { 0.0 }],
+                PaintMode::Paint => [0.0; 4],
                 PaintMode::Smear([x, y]) => [2.0, x, y, 0.0],
             },
         };

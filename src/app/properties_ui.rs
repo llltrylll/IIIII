@@ -88,6 +88,9 @@ impl PainterApp {
             }
             let mut dirty = false;
 
+            self.brush_settings(ui);
+            ui.add_space(14.0);
+
             section(ui, "Layer");
             {
                 let layer = &mut self.engine.layers[idx];
