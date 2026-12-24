@@ -59,20 +59,6 @@ impl Tex {
         Self::new_ms_with_srgb_view(device, label, width, height, format, usage, 1, false)
     }
 
-    /// Creates a multisampled data/render target without requesting an alternate sRGB view.
-    /// Use this for packed depth or other non-color data on downlevel OpenGL devices.
-    pub fn new_ms_without_srgb_view(
-        device: &wgpu::Device,
-        label: &str,
-        width: u32,
-        height: u32,
-        format: wgpu::TextureFormat,
-        usage: wgpu::TextureUsages,
-        samples: u32,
-    ) -> Tex {
-        Self::new_ms_with_srgb_view(device, label, width, height, format, usage, samples, false)
-    }
-
     fn new_ms_with_srgb_view(
         device: &wgpu::Device,
         label: &str,
