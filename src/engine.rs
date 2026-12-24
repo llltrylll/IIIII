@@ -1276,7 +1276,7 @@ fn stamp_shader_source(gl_depth_color: bool) -> String {
     }
 
     const DEPTH_BINDING: &str = "@group(0) @binding(4) var depth_map: texture_depth_multisampled_2d;";
-    const COLOR_BINDING: &str = "@group(0) @binding(4) var depth_map: texture_2d<f32>;;
+    const COLOR_BINDING: &str = "@group(0) @binding(4) var depth_map: texture_2d<f32>;";
     const UNPACK: &str = r#"
 fn unpack_depth24(packed: vec4<f32>) -> f32 {
     let bytes = vec3<u32>(round(clamp(packed.rgb, vec3<f32>(0.0), vec3<f32>(1.0)) * 255.0));
