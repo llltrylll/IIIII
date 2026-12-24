@@ -1365,7 +1365,10 @@ mod stamp_shader_variant_tests {
         assert!(!source.contains("textureNumSamples(depth_map)"));
         assert_eq!(source.matches("unpack_depth24(textureLoad(depth_map, sp, 0))").count(), 2);
         assert!(source.contains("let sample_depth = unpack_depth24(textureLoad(depth_map, sp, 0)) * u.clip.y;"));
-        assert!(source.contains("if (sample_depth < surface_linear - epsilon)"));
+        assert!(source.contains("let depth_gradient = screen_ndc_depth_gradient(clip, ndc, world_dx, world_dy);"));
+        assert!(source.contains("expected_ndc += dot(depth_gradient.xy, pixel_center - screen);"));
+        assert!(source.contains("let depth_epsilon = max(2.0 * u.clip.y / 16777215.0, expected_linear * 1e-6);"));
+        assert!(source.contains("if (sample_depth < expected_linear - depth_epsilon)"));
         assert!(source.contains("visibility = 1.0;"));
         assert!(!source.contains("lin_depth(unpack_depth24(textureLoad(depth_map"));
         let depth_writer = include_str!("shaders/view.wgsl");
