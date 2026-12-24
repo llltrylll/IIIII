@@ -323,23 +323,14 @@ fn fs_stamp_pad(in: FsOut) -> @location(0) vec4<f32> {
     return stamp_fullscreen(in, true);
 }
 
-// Orient a geometric face normal toward the camera. This is deliberately
-// independent of the imported shading normal: screen visibility is already
-// decided by the viewport depth buffer, and malformed vertex normals must not
-// make a visible face unpaintable.
-fn screen_face_normal(p: vec3<f32>, shading_normal: vec3<f32>, geometric_normal: vec3<f32>) -> vec3<f32> {
-    var n = shading_normal;
-    if (dot(geometric_normal, geometric_normal) > 1e-16) {
-        n = normalize(geometric_normal);
-    } else if (dot(n, n) > 1e-16) {
-        n = normalize(n);
-    } else {
+// Match the normal-facing rule used by fs_paint_depth: an inward-facing
+// shell is transparent to screen painting, allowing the correctly oriented
+// surface behind it to receive the stroke.
+fn screen_facing_normal(shading_normal: vec3<f32>) -> vec3<f32> {
+    if (dot(shading_normal, shading_normal) <= 1e-16) {
         return vec3<f32>(0.0);
     }
-    if (dot(n, u.cam_pos.xyz - p) < 0.0) {
-        n = -n;
-    }
-    return n;
+    return normalize(shading_normal);
 }
 
 // Screen projection evaluates every triangle at its own UV coordinates. The
@@ -359,8 +350,7 @@ fn fs_stamp_uv(in: StampUvOut) -> @location(0) vec4<f32> {
         // depending on whichever overlapping face won the UV bake.
         let world_dx = dpdx(in.world_pos);
         let world_dy = dpdy(in.world_pos);
-        let geometric_normal = cross(world_dx, world_dy);
-        let n = screen_face_normal(in.world_pos, in.normal, geometric_normal);
+        let n = screen_facing_normal(in.normal);
 
         let s = project_uv(in.world_pos, n, world_dx, world_dy);
         if (s.z > 0.0) {
@@ -371,7 +361,7 @@ fn fs_stamp_uv(in: StampUvOut) -> @location(0) vec4<f32> {
         if (axis > 0) {
             let flip = select(vec3<f32>(1.0), vec3<f32>(-1.0), vec3<i32>(1, 2, 3) == vec3<i32>(axis));
             let mirrored_pos = in.world_pos * flip;
-            let mirrored_normal = screen_face_normal(mirrored_pos, n * flip, geometric_normal * flip);
+            let mirrored_normal = screen_facing_normal(n * flip);
             let mirrored = project_uv(mirrored_pos, mirrored_normal, world_dx * flip, world_dy * flip);
             if (mirrored.z > 0.0) {
                 a = max(a, coverage_screen(mirrored.xy) * mirrored.z);
