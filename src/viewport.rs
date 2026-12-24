@@ -706,7 +706,9 @@ impl ViewTarget {
                 wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING
             };
             let samples = if gl_depth_color { 1 } else { MSAA };
-            let paint_depth_samples = MSAA;
+            // OpenGL reads packed depth as an ordinary texture; keep this auxiliary target single-sampled.
+            // Vulkan can sample native multisampled depth directly and retains the 4x coverage path.
+            let paint_depth_samples = if gl_depth_color { 1 } else { MSAA };
             let color = if samples == 1 {
                 // Single-sample HDR is both the render target and the post input.
                 Tex::new(device, "view hdr single sample", w, h, HDR_FORMAT, display)
@@ -723,17 +725,17 @@ impl ViewTarget {
                 color,
                 resolve,
                 depth: Some(depth),
-                // Vulkan samples this depth texture directly. OpenGL uses it as the
-                // depth attachment for a matching 4x RGBA8 color target, sampled below.
-                paint_depth: Some(Tex::new_ms(
-                    device, "screen paint depth", w, h, DEPTH_FORMAT, paint_depth_usage, paint_depth_samples
-                )),
-                paint_depth_color: gl_depth_color.then(|| Tex::new_ms_without_srgb_view(
-                    device, "screen paint packed depth MSAA", w, h,
+                // Vulkan samples native 4x depth. OpenGL uses a single-sample packed color target.
+                paint_depth: Some(if paint_depth_samples == 1 {
+                    Tex::new(device, "screen paint depth", w, h, DEPTH_FORMAT, paint_depth_usage)
+                } else {
+                    Tex::new_ms(device, "screen paint depth", w, h, DEPTH_FORMAT, paint_depth_usage, paint_depth_samples)
+                }),
+                paint_depth_color: gl_depth_color.then(|| Tex::new_without_srgb_view(
+                    device, "screen paint packed depth", w, h,
                     wgpu::TextureFormat::Rgba8Unorm,
                     wgpu::TextureUsages::RENDER_ATTACHMENT
                         | wgpu::TextureUsages::TEXTURE_BINDING,
-                    paint_depth_samples,
                 )),
                 display: Some(Tex::new(device, "view", w, h, COLOR_FORMAT, display)),
             }
@@ -1117,6 +1119,10 @@ pub struct ViewRenderer {
     /// not on the camera or material textures. Reuse the map until one of those changes.
     shadow_key: Option<Vec<u32>>,
     shadow_key_scratch: Vec<u32>,
+    /// Explicit user request to rebuild even when the cached light/mesh key is unchanged.
+    force_shadow_rebuild: bool,
+    #[cfg(test)]
+    shadow_rebuild_count: u64,
     /// Cached inputs for the normal-aware screen-paint depth pass.
     paint_depth_key: Option<Vec<u32>>,
     paint_depth_key_scratch: Vec<u32>,
@@ -1295,7 +1301,7 @@ impl ViewRenderer {
             },
             primitive: wgpu::PrimitiveState::default(),
             depth_stencil: depth(true, wgpu::CompareFunction::Less),
-            multisample: ms(MSAA),
+            multisample: ms(if gl_depth_color { 1 } else { MSAA }),
             fragment: Some(wgpu::FragmentState {
                 module: &module,
                 entry_point: Some(paint_depth_entry),
@@ -1444,6 +1450,9 @@ impl ViewRenderer {
             view_samples,
             shadow_key: None,
             shadow_key_scratch: Vec::new(),
+            force_shadow_rebuild: false,
+            #[cfg(test)]
+            shadow_rebuild_count: 0,
             paint_depth_key: None,
             paint_depth_key_scratch: Vec::new(),
             object_draw: None,
@@ -1691,11 +1700,28 @@ impl ViewRenderer {
         self.shadow_color.as_ref()
     }
 
-    /// Invalidates the cached key-light shadow map after replacing the mesh buffers.
+    /// Invalidates cached view resources after replacing the mesh buffers.
     pub fn invalidate_shadow(&mut self) {
         self.shadow_key = None;
         self.paint_depth_key = None;
         self.view3d_cache_key = None;
+    }
+
+    /// Queues an explicit shadow rebuild. The request survives frames where the
+    /// 3D viewport is hidden and is consumed only after a shadow pass is encoded.
+    pub fn request_shadow_recalculation(&mut self) {
+        self.force_shadow_rebuild = true;
+        self.shadow_key = None;
+        self.view3d_cache_key = None;
+    }
+
+    pub fn shadow_recalculation_pending(&self) -> bool {
+        self.force_shadow_rebuild
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shadow_rebuild_count(&self) -> u64 {
+        self.shadow_rebuild_count
     }
 
     fn screen_paint_depth_key(vp: Mat4, size: [u32; 2], mesh: &GpuMesh, shown: &[usize], key: &mut Vec<u32>) {
@@ -1987,9 +2013,10 @@ impl ViewRenderer {
             self.paint_depth_key = None;
         }
 
+        let mut shadow_rebuilt = false;
         if settings.key.on {
             Self::shadow_cache_key(engines[0], mesh, shown, settings, hidden_objects, &mut self.shadow_key_scratch);
-            if self.shadow_key.as_ref() != Some(&self.shadow_key_scratch) {
+            if self.force_shadow_rebuild || self.shadow_key.as_ref() != Some(&self.shadow_key_scratch) {
                 self.shadow_key.get_or_insert_with(Vec::new).clone_from(&self.shadow_key_scratch);
                 let shadow_bg = rs.device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("key shadow"),
@@ -2036,6 +2063,7 @@ impl ViewRenderer {
                     }
                 }
                 drop(pass);
+                shadow_rebuilt = true;
             }
         }
         {
@@ -2166,6 +2194,11 @@ impl ViewRenderer {
         let raw = settings.mode != ViewMode::Material;
         self.post.record(rs, &mut encoder, hdr, &display.view, &settings.post, settings.exposure, raw);
         rs.queue.submit([encoder.finish()]);
+        if shadow_rebuilt {
+            self.force_shadow_rebuild = false;
+            #[cfg(test)]
+            { self.shadow_rebuild_count = self.shadow_rebuild_count.saturating_add(1); }
+        }
         if cacheable {
             match self.view3d_cache_key.as_mut() {
                 Some(key) => key.update(

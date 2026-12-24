@@ -269,6 +269,14 @@ fn gl_directional_key_light_populates_shadow_map() {
     settings.key.on = true;
     settings.key.intensity = 8.0;
     views.render_3d(&rs, size, &[&engine], &env, &gpu_mesh, &cam, &settings, None);
+    let initial_shadow_passes = views.shadow_rebuild_count();
+    assert!(initial_shadow_passes > 0, "the first 3D render must generate the directional shadow map");
+
+    views.request_shadow_recalculation();
+    assert!(views.shadow_recalculation_pending(), "explicit recalc request must remain pending until the 3D pass");
+    views.render_3d(&rs, size, &[&engine], &env, &gpu_mesh, &cam, &settings, None);
+    assert_eq!(views.shadow_rebuild_count(), initial_shadow_passes + 1, "explicit request must execute a fresh shadow pass");
+    assert!(!views.shadow_recalculation_pending(), "request must clear only after shadow pass submission");
 
     let shadow = views.gl_shadow_texture().expect("OpenGL directional shadow color target exists");
     let shadow_pixels = read_texture(&rs.device, &rs.queue, shadow);
@@ -2771,7 +2779,8 @@ fn screen_projection_paints_visible_face_of_overlapped_uvs() {
     legacy.composite();
     views.render_3d(&rs, size, &[&legacy], &env, &gpu_mesh, &cam, &ViewSettings::default(), None);
     if rs.adapter.get_info().backend == wgpu::Backend::Gl {
-        assert!(views.view3d.paint_depth_color_texture().is_some(), "OpenGL packed multisample depth target must exist");
+        let packed_depth = views.view3d.paint_depth_color_texture().expect("OpenGL packed single-sample depth target must exist");
+        assert_eq!(packed_depth.samples, 1, "OpenGL brush depth must use a single sample");
     }
     assert!(legacy.begin_stroke(0, StrokeTarget::Content, paint.mat.enabled, false));
     let legacy_region = stroke_region(&mesh, &bvh, legacy.triangles(), &cam, fsize, BrushProjection::Screen, 0, radius, &stamps);

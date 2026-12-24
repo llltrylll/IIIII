@@ -213,9 +213,16 @@ impl PainterApp {
                     .color(theme::TEXT_DIM),
             );
             if ui.add_enabled(self.view.key.on, egui::Button::new("Recalculate shadow map")).clicked() {
-                self.views.invalidate_shadow();
-                self.status = "Shadow map will be recalculated on the next 3D Material render.".into();
+                self.views.request_shadow_recalculation();
+                self.status = "Shadow map rebuild queued. The next 3D viewport frame will execute it.".into();
                 ui.ctx().request_repaint();
+            }
+            if self.views.shadow_recalculation_pending() {
+                ui.label(
+                    egui::RichText::new("Rebuild pending: show the 3D viewport to execute the shadow pass.")
+                        .small()
+                        .color(theme::ACCENT),
+                );
             }
             if !self.view.key.on {
                 ui.label(

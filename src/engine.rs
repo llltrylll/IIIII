@@ -1268,7 +1268,7 @@ struct ActiveStroke {
 
 
 /// OpenGL cannot lower textureLoad on a depth texture through Naga's GLSL backend.
-/// For GL only, sample the same per-sample depth encoded into an RGBA8 MSAA target.
+/// For GL only, sample normalized linear depth packed into a single-sample RGBA8 target.
 fn stamp_shader_source(gl_depth_color: bool) -> String {
     let mut source = include_str!("shaders/stamp.wgsl").to_owned();
     if !gl_depth_color {
@@ -1276,7 +1276,7 @@ fn stamp_shader_source(gl_depth_color: bool) -> String {
     }
 
     const DEPTH_BINDING: &str = "@group(0) @binding(4) var depth_map: texture_depth_multisampled_2d;";
-    const COLOR_BINDING: &str = "@group(0) @binding(4) var depth_map: texture_multisampled_2d<f32>;";
+    const COLOR_BINDING: &str = "@group(0) @binding(4) var depth_map: texture_2d<f32>;;
     const UNPACK: &str = r#"
 fn unpack_depth24(packed: vec4<f32>) -> f32 {
     let bytes = vec3<u32>(round(clamp(packed.rgb, vec3<f32>(0.0), vec3<f32>(1.0)) * 255.0));
@@ -1298,10 +1298,43 @@ fn unpack_depth24(packed: vec4<f32>) -> f32 {
     assert_eq!(source.matches(POSITION_LOAD).count(), 1, "stamp position depth load must remain unique");
     source = source.replacen(POSITION_LOAD, POSITION_LOAD_GL, 1);
 
-    const SAMPLE_LOAD: &str = "let sample_depth = lin_depth(textureLoad(depth_map, sp, i32(sample)));";
-    const SAMPLE_LOAD_GL: &str = "let sample_depth = unpack_depth24(textureLoad(depth_map, sp, i32(sample))) * u.clip.y;";
-    assert_eq!(source.matches(SAMPLE_LOAD).count(), 1, "stamp MSAA sample load must remain unique");
-    source = source.replacen(SAMPLE_LOAD, SAMPLE_LOAD_GL, 1);
+    const MULTISAMPLE_VISIBILITY: &str = r#"        let sample_count = textureNumSamples(depth_map);
+        if (sample_count == 0u) {
+            return vec3<f32>(0.0);
+        }
+        var visible_samples = 0u;
+        var foreground_samples = 0u;
+        for (var sample = 0u; sample < sample_count; sample++) {
+            let sample_depth = lin_depth(textureLoad(depth_map, sp, i32(sample)));
+            if (abs(surface_linear - sample_depth) <= epsilon) {
+                visible_samples += 1u;
+            } else if (sample_depth < surface_linear - epsilon) {
+                foreground_samples += 1u;
+            }
+        }
+        // Matching samples give exact fractional coverage at ordinary edges.
+        // If none match and no sample belongs to a closer surface, the face may
+        // simply cover less than one MSAA sample (a subpixel sliver). Give that
+        // texel one sample's worth of coverage instead of leaving a dead pixel.
+        // Any genuinely closer sample still blocks this fallback, so hidden
+        // geometry cannot paint through a foreground occluder.
+        if (visible_samples == 0u) {
+            if (foreground_samples > 0u) {
+                return vec3<f32>(0.0);
+            }
+            visibility = 1.0 / f32(sample_count);
+        } else {
+            visibility = f32(visible_samples) / f32(sample_count);
+        }"#;
+    const SINGLE_SAMPLE_VISIBILITY: &str = r#"        // OpenGL uses a single-sample packed-depth target. Keep the same
+        // foreground rejection and slope-aware tolerance as the Vulkan path.
+        let sample_depth = unpack_depth24(textureLoad(depth_map, sp, 0)) * u.clip.y;
+        if (sample_depth < surface_linear - epsilon) {
+            return vec3<f32>(0.0);
+        }
+        visibility = 1.0;"#;
+    assert_eq!(source.matches(MULTISAMPLE_VISIBILITY).count(), 1, "stamp multisample visibility block must remain unique");
+    source = source.replacen(MULTISAMPLE_VISIBILITY, SINGLE_SAMPLE_VISIBILITY, 1);
     source
 }
 
@@ -1311,16 +1344,16 @@ mod stamp_shader_variant_tests {
     use eframe::wgpu;
 
     #[test]
-    fn gl_stamp_variant_uses_multisampled_color_depth_and_valid_wgsl() {
+    fn gl_stamp_variant_uses_single_sample_packed_depth_and_valid_wgsl() {
         let source = stamp_shader_source(true);
-        assert!(source.contains("var depth_map: texture_multisampled_2d<f32>;"));
-        assert!(!source.contains("var depth_map: texture_depth_multisampled_2d;"));
-        assert!(source.contains("textureNumSamples(depth_map)"));
-        assert_eq!(source.matches("unpack_depth24(textureLoad(depth_map").count(), 2);
-        assert!(source.contains("unpack_depth24(textureLoad(depth_map, sp, 0)) * u.clip.y"));
-        assert!(source.contains("unpack_depth24(textureLoad(depth_map, sp, i32(sample))) * u.clip.y"));
+        assert!(source.contains("var depth_map: texture_2d<f32>;"));
+        assert!(!source.contains("var depth_map: texture_multisampled_2d<f32>;"));
+        assert!(!source.contains("textureNumSamples(depth_map)"));
+        assert_eq!(source.matches("unpack_depth24(textureLoad(depth_map, sp, 0))").count(), 2);
+        assert!(source.contains("let sample_depth = unpack_depth24(textureLoad(depth_map, sp, 0)) * u.clip.y;"));
+        assert!(source.contains("if (sample_depth < surface_linear - epsilon)"));
+        assert!(source.contains("visibility = 1.0;"));
         assert!(!source.contains("lin_depth(unpack_depth24(textureLoad(depth_map"));
-        assert!(source.contains("visibility = f32(visible_samples) / f32(sample_count);"));
         let depth_writer = include_str!("shaders/view.wgsl");
         assert!(depth_writer.contains("pack_depth24(linear_depth / far)"), "GL depth writer stores normalized linear view depth");
 
@@ -2424,7 +2457,7 @@ impl Engine {
                     ty: wgpu::BindingType::Texture {
                         sample_type: if gl_depth_color { wgpu::TextureSampleType::Float { filterable: false } } else { wgpu::TextureSampleType::Depth },
                         view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: true,
+                        multisampled: !gl_depth_color,
                     },
                     count: None,
                 },
