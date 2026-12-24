@@ -207,7 +207,7 @@ fn fs_paint(in: FsOut) -> PaintOut {
 @fragment
 fn fs_mask(in: FsOut) -> @location(0) vec4<f32> {
     let c = vec2<i32>(in.pos.xy);
-    let m = effective_stroke(c) * u.p.x * grain(c);
+    let m = textureLoad(stroke, c, 0).r * u.p.x * grain(c);
     let base = textureLoad(b_color, c, 0).r;
     if (u.k.x > 1.5) {
         // Mask paint is a single-channel R8 target.
