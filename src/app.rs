@@ -992,6 +992,8 @@ pub struct PainterApp {
     docks: dock::Docks,
     /// Whether the fixed Project sidebar is open in the Paint workspace.
     project_panel_open: bool,
+    /// Whether the fixed Lighting sidebar is open in the Paint workspace.
+    lighting_panel_open: bool,
     /// Technical report panel and user-selected status-bar metrics.
     technical_ui: technical_ui::TechnicalUi,
     /// A 3D view drew this frame (else its depth is rendered offscreen).
@@ -2631,6 +2633,7 @@ impl PainterApp {
             workspace: Workspace::Paint,
             docks: { let _s = crate::startup_trace::span("new: Docks::load"); dock::Docks::load() },
             project_panel_open: false,
+            lighting_panel_open: false,
             technical_ui: technical_ui::TechnicalUi::load(),
             drew_3d: false,
             view_framed_mesh_id: None,
@@ -4678,6 +4681,17 @@ impl PainterApp {
         {
             self.show_point_light_markers = !self.show_point_light_markers;
         }
+        if theme::icon_button(ui, icons::LIGHTBULB, self.lighting_panel_open, 34.0)
+            .on_hover_text("Lighting settings")
+            .clicked()
+        {
+            self.lighting_panel_open = !self.lighting_panel_open;
+            if self.lighting_panel_open {
+                self.project_panel_open = false;
+                self.technical_ui.open = false;
+                self.technical_ui.save();
+            }
+        }
         ui.separator();
         if theme::icon_button(ui, icons::CUBE_TRANSPARENT, self.view.show_wire_3d, 34.0).on_hover_text("Wireframe in the 3D view (W)").clicked() {
             self.view.show_wire_3d = !self.view.show_wire_3d;
@@ -4688,6 +4702,7 @@ impl PainterApp {
         if theme::icon_button(ui, icons::GEAR, self.project_panel_open, 34.0).on_hover_text("Project settings").clicked() {
             self.project_panel_open = !self.project_panel_open;
             if self.project_panel_open {
+                self.lighting_panel_open = false;
                 self.technical_ui.open = false;
                 self.technical_ui.save();
             }
@@ -4699,6 +4714,7 @@ impl PainterApp {
             self.technical_ui.open = !self.technical_ui.open;
             if self.technical_ui.open {
                 self.project_panel_open = false;
+                self.lighting_panel_open = false;
             }
             self.technical_ui.save();
         }
@@ -6396,6 +6412,13 @@ impl eframe::App for PainterApp {
                         .exact_size(56.0)
                         .frame(theme::card(theme::PANEL).inner_margin(egui::Margin::symmetric(7, 10)))
                         .show(ui, |ui| self.tool_strip(ui));
+                }
+                if self.lighting_panel_open {
+                    let _s = crate::startup_trace::span("toolbar: lighting panel");
+                    egui::Panel::left("lighting_settings")
+                        .exact_size(340.0)
+                        .frame(theme::card(theme::PANEL).inner_margin(egui::Margin::same(10)))
+                        .show(ui, |ui| self.lighting_panel(ui));
                 }
                 if self.technical_ui.open {
                     let _s = crate::startup_trace::span("toolbar: technical info panel");

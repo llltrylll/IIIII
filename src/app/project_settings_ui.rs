@@ -206,6 +206,26 @@ impl PainterApp {
             });
             ui.add_space(8.0);
 
+            section(ui, "Lighting");
+            ui.label(
+                egui::RichText::new("Recalculate the directional shadow map used by the 3D Material viewport. This does not bake lighting into texture maps.")
+                    .small()
+                    .color(theme::TEXT_DIM),
+            );
+            if ui.add_enabled(self.view.key.on, egui::Button::new("Recalculate shadow map")).clicked() {
+                self.views.invalidate_shadow();
+                self.status = "Shadow map will be recalculated on the next 3D Material render.".into();
+                ui.ctx().request_repaint();
+            }
+            if !self.view.key.on {
+                ui.label(
+                    egui::RichText::new("Enable the directional key light in Lighting first.")
+                        .small()
+                        .color(theme::TEXT_DIM),
+                );
+            }
+
+            ui.add_space(14.0);
             section(ui, "Channels");
             ui.label(
                 egui::RichText::new("All channels remain listed. Amber ! means output is OFF while source data is still stored.")

@@ -31,6 +31,18 @@ impl PainterApp {
     }
 
     pub(super) fn lighting_panel(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.heading("Lighting");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if theme::icon_button(ui, icons::X, false, 22.0)
+                    .on_hover_text("Close Lighting panel")
+                    .clicked()
+                {
+                    self.lighting_panel_open = false;
+                }
+            });
+        });
+        ui.add_space(8.0);
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| self.lighting_settings(ui));
@@ -66,14 +78,6 @@ impl PainterApp {
         slider(ui, "Elevation", &mut self.view.key.elevation, -89.0..=89.0);
         slider(ui, "Intensity", &mut self.view.key.intensity, 0.0..=8.0);
         labeled(ui, "Color", |ui| color_edit(ui, &mut self.view.key.color));
-        if ui.button("Rebuild shadow map").on_hover_text(
-            "Forces a new directional shadow pass and redraws the 3D Material viewport. This does not bake lighting into texture maps.",
-        ).clicked() {
-            self.views.invalidate_shadow();
-            self.status = "Directional shadow refresh sent to the 3D viewport.".into();
-            ui.ctx().request_repaint();
-        }
-
         section(ui, "Point lights");
         ui.checkbox(&mut self.show_point_light_markers, "Show light markers in 3D view");
         let existing = self.view.point_light_count.min(MAX_POINT_LIGHTS);
