@@ -1303,7 +1303,7 @@ fn flush_stroke_endpoint(
     endpoint: Vec2,
     endpoint_pressure: f32,
 ) -> (Vec2, f32) {
-    if endpoint.is_finite() && endpoint.distance(last) > 0.5 {
+    if endpoint.is_finite() && endpoint.distance(last) > 0.05 {
         samples.push((endpoint, endpoint_pressure));
         (endpoint, endpoint_pressure)
     } else {
