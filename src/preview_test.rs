@@ -251,15 +251,77 @@ fn point_lights_affect_the_material_viewport() {
 fn gl_directional_key_light_populates_shadow_map() {
     let rs = render_state();
     assert_eq!(rs.adapter.get_info().backend, wgpu::Backend::Gl, "test requires the OpenGL backend");
-    let mesh = Primitive::RoundedCube.build();
+    // Receiver plane plus a one-unit occluder. The camera looks from -Z;
+    // the key light comes from +Z/+Y, so the cube casts a visible shadow onto
+    // the near half of the floor while a second floor point remains illuminated.
+    fn add_quad(
+        positions: &mut Vec<Vec3>,
+        normals: &mut Vec<Vec3>,
+        uvs: &mut Vec<glam::Vec2>,
+        indices: &mut Vec<u32>,
+        corners: [Vec3; 4],
+        normal: Vec3,
+    ) {
+        let base = positions.len() as u32;
+        positions.extend(corners);
+        normals.extend([normal; 4]);
+        uvs.extend([
+            glam::Vec2::new(0.0, 0.0),
+            glam::Vec2::new(1.0, 0.0),
+            glam::Vec2::new(1.0, 1.0),
+            glam::Vec2::new(0.0, 1.0),
+        ]);
+        indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+    let mut positions = Vec::new();
+    let mut normals = Vec::new();
+    let mut uvs = Vec::new();
+    let mut indices = Vec::new();
+
+    add_quad(
+        &mut positions, &mut normals, &mut uvs, &mut indices,
+        [
+            Vec3::new(-4.0, 0.0, -4.0),
+            Vec3::new(-4.0, 0.0, 4.0),
+            Vec3::new(4.0, 0.0, 4.0),
+            Vec3::new(4.0, 0.0, -4.0),
+        ],
+        Vec3::Y,
+    );
+    add_quad(&mut positions, &mut normals, &mut uvs, &mut indices,
+        [Vec3::new(-0.5, 1.0, -0.5), Vec3::new(-0.5, 1.0, 0.5), Vec3::new(0.5, 1.0, 0.5), Vec3::new(0.5, 1.0, -0.5)], Vec3::Y);
+    add_quad(&mut positions, &mut normals, &mut uvs, &mut indices,
+        [Vec3::new(-0.5, 0.0, 0.5), Vec3::new(-0.5, 0.0, -0.5), Vec3::new(0.5, 0.0, -0.5), Vec3::new(0.5, 0.0, 0.5)], -Vec3::Y);
+    add_quad(&mut positions, &mut normals, &mut uvs, &mut indices,
+        [Vec3::new(-0.5, 0.0, 0.5), Vec3::new(0.5, 0.0, 0.5), Vec3::new(0.5, 1.0, 0.5), Vec3::new(-0.5, 1.0, 0.5)], Vec3::Z);
+    add_quad(&mut positions, &mut normals, &mut uvs, &mut indices,
+        [Vec3::new(0.5, 0.0, -0.5), Vec3::new(-0.5, 0.0, -0.5), Vec3::new(-0.5, 1.0, -0.5), Vec3::new(0.5, 1.0, -0.5)], -Vec3::Z);
+    add_quad(&mut positions, &mut normals, &mut uvs, &mut indices,
+        [Vec3::new(0.5, 0.0, 0.5), Vec3::new(0.5, 0.0, -0.5), Vec3::new(0.5, 1.0, -0.5), Vec3::new(0.5, 1.0, 0.5)], Vec3::X);
+    add_quad(&mut positions, &mut normals, &mut uvs, &mut indices,
+        [Vec3::new(-0.5, 0.0, -0.5), Vec3::new(-0.5, 0.0, 0.5), Vec3::new(-0.5, 1.0, 0.5), Vec3::new(-0.5, 1.0, -0.5)], -Vec3::X);
+
+    let mesh = Arc::new(Mesh::from_parts(
+        "OpenGL directional shadow receiver fixture".into(),
+        positions,
+        Some(normals),
+        uvs,
+        indices,
+    ));
     let gpu_mesh = GpuMesh::new(&rs.device, &mesh);
     let mut engine = Engine::new(&rs, &gpu_mesh, (mesh.bounds_min, mesh.bounds_max), 128);
     engine.composite();
     let env = crate::environment::EnvBaker::new(&rs.device)
         .upload(&rs, &crate::environment::decode(&crate::environment::EnvSource::Builtin(0)).unwrap());
     let mut views = ViewRenderer::new(&rs);
-    let cam = OrbitCam::default();
-    let size = [320, 240];
+    let cam = OrbitCam {
+        yaw: std::f32::consts::PI,
+        pitch: 0.60,
+        dist: 9.0,
+        target: Vec3::new(0.0, 0.8, 0.0),
+        fov_y: 38.0_f32.to_radians(),
+    };
+    let size = [512, 512];
 
     let mut settings = ViewSettings::default();
     settings.env_intensity = 0.0;
@@ -267,6 +329,8 @@ fn gl_directional_key_light_populates_shadow_map() {
     settings.background = Background::Color;
     settings.bg_color = [0.0, 0.0, 0.0];
     settings.key.on = true;
+    settings.key.azimuth = 0.0;
+    settings.key.elevation = 45.0;
     settings.key.intensity = 8.0;
     views.render_3d(&rs, size, &[&engine], &env, &gpu_mesh, &cam, &settings, None);
     let initial_shadow_passes = views.shadow_rebuild_count();
@@ -287,6 +351,41 @@ fn gl_directional_key_light_populates_shadow_map() {
 
     let lit = read_texture(&rs.device, &rs.queue, views.view3d.image());
     let lit_energy: u64 = lit.chunks_exact(4).map(|p| p[0] as u64 + p[1] as u64 + p[2] as u64).sum();
+
+    // Compare two points on the same receiver plane: one inside the cube's
+    // projected shadow and one outside it. A map full of valid depth values
+    // is not sufficient; the shadow must actually darken the rendered model.
+    let project_sample = |point: Vec3| {
+        let clip = cam.view_proj(size[0] as f32 / size[1] as f32) * point.extend(1.0);
+        assert!(clip.w > 0.0, "receiver sample must be in front of the camera");
+        let ndc = clip.truncate() / clip.w;
+        let x = ((ndc.x * 0.5 + 0.5) * size[0] as f32).round() as i32;
+        let y = ((0.5 - ndc.y * 0.5) * size[1] as f32).round() as i32;
+        let mut sum = 0.0_f32;
+        let mut count = 0;
+        for oy in -2..=2 {
+            for ox in -2..=2 {
+                let px = (x + ox).clamp(0, size[0] as i32 - 1) as usize;
+                let py = (y + oy).clamp(0, size[1] as i32 - 1) as usize;
+                let offset = (py * size[0] as usize + px) * 4;
+                sum += f32::from(lit[offset]) * 0.2126
+                    + f32::from(lit[offset + 1]) * 0.7152
+                    + f32::from(lit[offset + 2]) * 0.0722;
+                count += 1;
+            }
+        }
+        sum / count as f32
+    };
+    let shadow_receiver = project_sample(Vec3::new(0.0, 0.002, -1.0));
+    let lit_receiver = project_sample(Vec3::new(2.0, 0.002, -1.0));
+    println!(
+        "  GL shadow receiver luminance: shadowed={shadow_receiver:.2}, lit={lit_receiver:.2}"
+    );
+    assert!(
+        lit_receiver > 10.0 && shadow_receiver < lit_receiver * 0.75,
+        "directional shadow must visibly darken the receiver: shadowed={shadow_receiver:.2}, lit={lit_receiver:.2}"
+    );
+
     settings.key.on = false;
     views.render_3d(&rs, size, &[&engine], &env, &gpu_mesh, &cam, &settings, None);
     let unlit = read_texture(&rs.device, &rs.queue, views.view3d.image());
