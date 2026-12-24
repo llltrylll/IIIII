@@ -1326,24 +1326,10 @@ fn unpack_depth24(packed: vec4<f32>) -> f32 {
         } else {
             visibility = f32(visible_samples) / f32(sample_count);
         }"#;
-    const SINGLE_SAMPLE_VISIBILITY: &str = r#"        // OpenGL stores one depth value at the viewport pixel center. A UV
-        // fragment can project anywhere inside that pixel, especially when
-        // the camera is far away or the face is close to edge-on. Reconstruct
-        // the target triangle's NDC depth at the exact sample location before
-        // testing occlusion; a fixed depth epsilon cannot represent that slope.
-        let depth_gradient = screen_ndc_depth_gradient(clip, ndc, world_dx, world_dy);
-        var expected_ndc = ndc.z;
-        if (depth_gradient.z > 0.5) {
-            let pixel_center = vec2<f32>(sp) + vec2<f32>(0.5);
-            expected_ndc += dot(depth_gradient.xy, pixel_center - screen);
-        }
-        expected_ndc = clamp(expected_ndc, 0.0, 1.0);
-        let expected_linear = lin_depth(expected_ndc);
+    const SINGLE_SAMPLE_VISIBILITY: &str = r#"        // OpenGL uses a single-sample packed-depth target. Keep the same
+        // foreground rejection and slope-aware tolerance as the Vulkan path.
         let sample_depth = unpack_depth24(textureLoad(depth_map, sp, 0)) * u.clip.y;
-        // Two packed-depth least-significant bits cover quantization and
-        // conversion error without masking a genuinely closer occluder.
-        let depth_epsilon = max(2.0 * u.clip.y / 16777215.0, expected_linear * 1e-6);
-        if (sample_depth < expected_linear - depth_epsilon) {
+        if (sample_depth < surface_linear - epsilon) {
             return vec3<f32>(0.0);
         }
         visibility = 1.0;"#;
@@ -1365,10 +1351,7 @@ mod stamp_shader_variant_tests {
         assert!(!source.contains("textureNumSamples(depth_map)"));
         assert_eq!(source.matches("unpack_depth24(textureLoad(depth_map, sp, 0))").count(), 2);
         assert!(source.contains("let sample_depth = unpack_depth24(textureLoad(depth_map, sp, 0)) * u.clip.y;"));
-        assert!(source.contains("let depth_gradient = screen_ndc_depth_gradient(clip, ndc, world_dx, world_dy);"));
-        assert!(source.contains("expected_ndc += dot(depth_gradient.xy, pixel_center - screen);"));
-        assert!(source.contains("let depth_epsilon = max(2.0 * u.clip.y / 16777215.0, expected_linear * 1e-6);"));
-        assert!(source.contains("if (sample_depth < expected_linear - depth_epsilon)"));
+        assert!(source.contains("if (sample_depth < surface_linear - epsilon)"));
         assert!(source.contains("visibility = 1.0;"));
         assert!(!source.contains("lin_depth(unpack_depth24(textureLoad(depth_map"));
         let depth_writer = include_str!("shaders/view.wgsl");

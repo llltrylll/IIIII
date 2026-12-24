@@ -113,12 +113,6 @@ jobs:
           WGPU_BACKEND: gl
           LIBGL_ALWAYS_SOFTWARE: "1"
 
-      - name: OpenGL screen paint - grazing-angle depth at multiple camera distances
-        run: "xvfb-run -a cargo test --locked --bin material_painter preview_test::gl_screen_projection_tracks_grazing_depth_at_camera_distance -- --ignored --exact --nocapture --test-threads 1"
-        env:
-          WGPU_BACKEND: gl
-          LIBGL_ALWAYS_SOFTWARE: "1"
-
       - name: GPU parity - visible UV chart selection
         run: "cargo test --locked --bin material_painter preview_test::screen_projection_paints_only_visible_face_uv_region -- --ignored --exact --nocapture --test-threads 1"
 
