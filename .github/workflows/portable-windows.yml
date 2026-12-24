@@ -31,8 +31,10 @@ jobs:
       - name: Restore Rust build cache
         uses: Swatinem/rust-cache@v2
 
-      # Unit tests are run by the CI workflow for this source commit.
-      # Keep this workflow focused on the optimized Windows package and its audit.
+      # Validate the WGSL modules at package time as well as in CI.
+      # Rust compilation alone does not instantiate the runtime shader modules.
+      - name: Validate runtime shader modules
+        run: cargo test --locked gpu::shader_tests::engine_shaders_are_valid -- --exact
 
       - name: Build optimized Windows executable
         run: cargo build --release --locked
