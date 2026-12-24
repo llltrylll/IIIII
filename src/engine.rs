@@ -1321,7 +1321,7 @@ mod stamp_shader_variant_tests {
         assert!(source.contains("unpack_depth24(textureLoad(depth_map, sp, i32(sample))) * u.clip.y"));
         assert!(!source.contains("lin_depth(unpack_depth24(textureLoad(depth_map"));
         assert!(source.contains("visibility = f32(visible_samples) / f32(sample_count);"));
-        let depth_writer = include_str!("viewport.rs");
+        let depth_writer = include_str!("shaders/view.wgsl");
         assert!(depth_writer.contains("pack_depth24(linear_depth / far)"), "GL depth writer stores normalized linear view depth");
 
         let full = format!("{}\n{}", include_str!("shaders/common.wgsl"), source);
