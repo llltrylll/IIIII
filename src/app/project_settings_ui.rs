@@ -229,7 +229,7 @@ impl PainterApp {
                 ui.label(
                     egui::RichText::new("Shadow map recalculated and submitted to the GPU.")
                         .small()
-                        .color(theme::SUCCESS),
+                        .color(theme::ACCENT),
                 );
             }
             if !self.view.key.on {
