@@ -5158,6 +5158,18 @@ impl PainterApp {
             .default_pos(egui::pos2((screen.max.x - BAKE_WIDTH - 30.0).max(screen.min.x), screen.min.y + 60.0))
             .show(ctx, |ui| {
             ui.set_width(BAKE_WIDTH);
+            let (uv_degenerate, uv_total) = bake_jobs::degenerate_uv_triangles(&self.mesh, self.sets.active);
+            if uv_degenerate > 0 {
+                let percent = uv_degenerate as f32 * 100.0 / uv_total.max(1) as f32;
+                ui.label(
+                    egui::RichText::new(format!(
+                        "UV coverage warning: {uv_degenerate}/{uv_total} triangles ({percent:.1}%) have zero-area UVs and cannot receive baked texture data. Unwrap these faces and reimport the mesh. The ray-miss percentage does not include faces with no UV area."
+                    ))
+                    .small()
+                    .color(theme::ACCENT),
+                );
+                ui.add_space(4.0);
+            }
             self.preview_bar(ui);
             // The settings scroll within the screen; the Bake button stays below them.
             let settings_height = (screen.height() - 260.0).max(200.0);

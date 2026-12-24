@@ -39,6 +39,31 @@ fn project_bake_source_plan(
 
 use super::*;
 
+/// Counts triangles in one Texture Set whose UV triangle has no usable area.
+/// Such faces cannot generate texels in the bake's UV raster pass.
+pub(super) fn degenerate_uv_triangles(mesh: &crate::mesh::Mesh, set: usize) -> (usize, usize) {
+    let total_triangles = (mesh.indices.len() / 3) as u32;
+    let range = mesh.sets.get(set).map_or(0..total_triangles, |texture_set| texture_set.tris.clone());
+    let total = range.end.saturating_sub(range.start) as usize;
+    let mut degenerate = 0usize;
+
+    for triangle in range {
+        let first = triangle as usize * 3;
+        let Some(indices) = mesh.indices.get(first..first + 3) else { continue };
+        let Some(a) = mesh.vertices.get(indices[0] as usize) else { continue };
+        let Some(b) = mesh.vertices.get(indices[1] as usize) else { continue };
+        let Some(c) = mesh.vertices.get(indices[2] as usize) else { continue };
+        let [ax, ay] = a.uv;
+        let [bx, by] = b.uv;
+        let [cx, cy] = c.uv;
+        let twice_area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+        if !twice_area.is_finite() || twice_area.abs() <= 1e-12 {
+            degenerate += 1;
+        }
+    }
+    (degenerate, total)
+}
+
 /// Settings for a categorical ID-only pass. When used as a high-poly follow-up,
 /// the caller supplies the immutable full-bake snapshot so changes made in the
 /// Bake window while the full pass runs cannot leak into the follow-up cache key.
