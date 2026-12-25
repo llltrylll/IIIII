@@ -59,6 +59,7 @@ mod project_settings_ui;
 mod layers_ui;
 mod shelf_ui;
 mod view_ui;
+mod tutorial;
 mod lighting_ui;
 mod windows_ui;
 use color_ui::{ColorSliders, color_edit, hsv_to_rgb, rgb_to_hsv};
@@ -1009,8 +1010,14 @@ pub struct PainterApp {
     layer_clipboard: Option<Vec<Layer>>,
     status: String,
     show_help: bool,
-    /// Compact shortcut guide over the upper-left of the active viewport.
-    quick_tutorial_open: bool,
+    /// First-run comic tutorial: state and live UI targets for its callouts.
+    first_run_tutorial_open: bool,
+    first_run_tutorial_step: usize,
+    tutorial_tool_target: Option<Rect>,
+    tutorial_size_target: Option<Rect>,
+    tutorial_opacity_target: Option<Rect>,
+    tutorial_view_target: Option<Rect>,
+    tutorial_images: [Option<egui::TextureHandle>; 4],
     show_about: bool,
     /// The welcome window (startup, or Help → Welcome).
     show_welcome: bool,
@@ -2583,6 +2590,7 @@ impl PainterApp {
             .collect()
         };
 
+        let first_run_tutorial_open = !prefs.tutorial_seen;
         let mut app = PainterApp {
             rs,
             mesh,
@@ -2667,7 +2675,13 @@ impl PainterApp {
             layer_clipboard: None,
             status: "Ready. Paint with LMB, orbit with Alt+LMB or RMB, pan with MMB.".into(),
             show_help: false,
-            quick_tutorial_open: true,
+            first_run_tutorial_open,
+            first_run_tutorial_step: 0,
+            tutorial_tool_target: None,
+            tutorial_size_target: None,
+            tutorial_opacity_target: None,
+            tutorial_view_target: None,
+            tutorial_images: std::array::from_fn(|_| None),
             show_about: false,
             show_welcome: false,
             welcome_tex: None,
@@ -4069,10 +4083,6 @@ impl PainterApp {
         if self.walk_navigation {
             return;
         }
-        if self.workspace == Workspace::Paint && ctx.input_mut(|i| i.key_pressed(Key::F4) && !i.modifiers.any()) {
-            self.quick_tutorial_open = !self.quick_tutorial_open;
-            ctx.request_repaint();
-        }
         // Layer shortcuts only in the paint workspace, and not over the graph
         // editor: there Delete removes nodes and Ctrl+C / Ctrl+V copy them, and
         // consuming the key here would hide it from the editor.
@@ -4673,11 +4683,13 @@ impl PainterApp {
                         self.color_slots(ui);
                         ui.separator();
                     }
-                    s(ui, "Size", &mut self.brush.size, 2.0..=800.0, false)
-                        .on_hover_text("Brush size ([ and ] to shrink / grow, X + right-drag in the view)");
+                    let size_response = s(ui, "Size", &mut self.brush.size, 2.0..=800.0, false);
+                    self.tutorial_size_target = Some(size_response.rect);
+                    size_response.on_hover_text("Brush size ([ and ] to shrink / grow, X + right-drag in the view)");
                     s(ui, "Flow", &mut self.brush.flow, 0.01..=1.0, true);
-                    s(ui, "Stroke opacity", &mut self.brush.opacity, 0.01..=1.0, true)
-                        .on_hover_text("Hold Z and right-drag horizontally in a view to adjust stroke opacity");
+                    let opacity_response = s(ui, "Stroke opacity", &mut self.brush.opacity, 0.01..=1.0, true);
+                    self.tutorial_opacity_target = Some(opacity_response.rect);
+                    opacity_response.on_hover_text("Hold Z and right-drag horizontally in a view to adjust stroke opacity");
                     s(ui, "Hardness", &mut self.brush.hardness, 0.0..=0.99, true);
                     s(ui, "Spacing", &mut self.brush.spacing, 0.02..=3.0, true);
                     ui.label(egui::RichText::new("Symmetry").color(theme::TEXT_DIM));
@@ -4711,7 +4723,13 @@ impl PainterApp {
             (Tool::Smear, icons::WIND, "Smear: drag existing paint along the stroke (6)"),
             (Tool::Picker, icons::EYEDROPPER, "Pick material from the surface (I or A)"),
         ] {
-            if theme::icon_button(ui, icon, self.tool == tool, 34.0).on_hover_text(tip).clicked() {
+            let response = theme::icon_button(ui, icon, self.tool == tool, 34.0);
+            if matches!(tool, Tool::Paint | Tool::Eraser) {
+                self.tutorial_tool_target = Some(
+                    self.tutorial_tool_target.map_or(response.rect, |r| r.union(response.rect)),
+                );
+            }
+            if response.on_hover_text(tip).clicked() {
                 self.set_tool(tool);
             }
         }
@@ -6401,6 +6419,10 @@ impl eframe::App for PainterApp {
         let _trace_frame = crate::startup_trace::frame();
         let start = Instant::now();
         let ctx = ui.ctx().clone();
+        self.tutorial_tool_target = None;
+        self.tutorial_size_target = None;
+        self.tutorial_opacity_target = None;
+        self.tutorial_view_target = None;
         self.frame_interval_ms = ctx.input(|i| i.stable_dt.max(0.0) * 1000.0);
         self.ppp = ctx.pixels_per_point();
         {
@@ -6558,6 +6580,7 @@ impl eframe::App for PainterApp {
             self.sync_vertex_color_preview(&ctx);
             self.service_preview_debounce(&ctx);
         }
+        self.first_run_tutorial(&ctx);
 
         // Property edits become one undo step once the interaction ends: no
         // button held (slider drags) and no text field focused (typing).
