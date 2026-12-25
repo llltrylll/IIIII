@@ -696,7 +696,7 @@ impl PainterApp {
                     set,
                     name,
                     phase_started.elapsed().as_secs_f64(),
-                    run.res,
+                    run.resolution(),
                     id_only,
                     settings.baked_maps(),
                     settings.custom.len(),
@@ -708,7 +708,7 @@ impl PainterApp {
                     run.total_tiles(),
                     completed,
                     postprocess_dispatches,
-                    u64::from(run.res) * u64::from(run.res) * postprocess_dispatches as u64,
+                    u64::from(run.resolution()) * u64::from(run.resolution()) * postprocess_dispatches as u64,
                 )
             }
         };
