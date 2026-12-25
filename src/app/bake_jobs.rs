@@ -62,7 +62,7 @@ fn visible_baked_shadow_targets(
 
 /// Build the AO bake snapshot from geometry currently visible in the viewport.
 /// Hidden texture sets and imported objects are excluded as both UV targets
-/// and occluders; all remaining visible sets can still occlude the active set.
+/// and occluders; all remaining visible sets can still occlude the target set.
 fn visible_shadow_bake_mesh(
     source: &crate::mesh::Mesh,
     hidden_sets: &[bool],
