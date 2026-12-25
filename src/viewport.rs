@@ -1875,7 +1875,10 @@ impl ViewRenderer {
         let cacheable = true;
         let cache_hit = {
             let _s = crate::startup_trace::span("viewport 3D: frame cache comparison");
-            if cacheable {
+            // A manual shadow rebuild is a render request, not merely a
+            // cache invalidation hint. Never let a frame-cache hit consume the
+            // frame before the pending shadow pass has been encoded.
+            if cacheable && !self.force_shadow_rebuild {
                 self.view3d_cache_key.as_ref().is_some_and(|key| {
                     key.matches(
                         size, engines, env, mesh, cam, settings, &self.set_looks, hidden_objects,
@@ -1935,7 +1938,9 @@ impl ViewRenderer {
             let gl_shadow = self.view3d.gl_depth_color
                 && settings.key.on
                 && matches!(settings.mode, ViewMode::Material | ViewMode::ShadowVisibility)
-                && self.custom_mesh.is_none();
+                // ShadowVisibility always uses the built-in diagnostic shader,
+                // even when a custom material shader is loaded but inactive.
+                && (self.custom_mesh.is_none() || settings.mode == ViewMode::ShadowVisibility);
             let key = ViewBindGroupKey {
                 engine: engine.viewport_binding_identity(),
                 environment: env.id,
