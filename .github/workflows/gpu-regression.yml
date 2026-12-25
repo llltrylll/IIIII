@@ -69,11 +69,20 @@ jobs:
           WGPU_BACKEND: gl
           LIBGL_ALWAYS_SOFTWARE: "1"
 
-      - name: OpenGL viewport - directional key-light shadow map
-        run: "xvfb-run -a cargo test --locked --bin material_painter preview_test::gl_directional_key_light_populates_shadow_map -- --ignored --exact --nocapture --test-threads 1"
+      - name: OpenGL viewport - directional key-light shadow
+        run: "xvfb-run -a cargo test --locked --bin material_painter preview_test::directional_key_light_casts_a_visible_shadow -- --ignored --exact --nocapture --test-threads 1"
         env:
           WGPU_BACKEND: gl
           LIBGL_ALWAYS_SOFTWARE: "1"
+
+      - name: OpenGL brush - a stationary stamp leaves no dead texels
+        run: "xvfb-run -a cargo test --locked --bin material_painter brush_coverage_test::single_stamp_has_no_dead_texels -- --ignored --exact --nocapture --test-threads 1"
+        env:
+          WGPU_BACKEND: gl
+          LIBGL_ALWAYS_SOFTWARE: "1"
+
+      - name: Vulkan brush - a stationary stamp leaves no dead texels
+        run: "cargo test --locked --bin material_painter brush_coverage_test::single_stamp_has_no_dead_texels -- --ignored --exact --nocapture --test-threads 1"
 
       - name: OpenGL smoke - GPU bake pipeline with adapter format features
         run: "xvfb-run -a cargo test --locked --bin material_painter preview_test::gl_format_capabilities -- --ignored --exact --nocapture --test-threads 1"

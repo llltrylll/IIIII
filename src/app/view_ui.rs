@@ -615,7 +615,7 @@ impl PainterApp {
         if self.shadow_recalculation_feedback_pending && !self.views.shadow_recalculation_pending() {
             self.shadow_recalculation_feedback_pending = false;
             self.shadow_recalculation_completed = true;
-            self.status = "Directional shadow map recalculated; GPU pass submitted.".into();
+            self.status = "Directional shadow map redrawn.".into();
             ctx.request_repaint();
         }
     }

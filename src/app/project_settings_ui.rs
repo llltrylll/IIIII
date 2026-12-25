@@ -208,26 +208,26 @@ impl PainterApp {
 
             section(ui, "Lighting");
             ui.label(
-                egui::RichText::new("Recalculate the directional shadow map used by the 3D Material viewport. This does not bake lighting into texture maps.")
+                egui::RichText::new("Shadows update on their own when the light, the model or visible parts change. This button only redraws the shadow map for troubleshooting, so the picture normally stays the same. There is no floor: shadows appear where one part of the model covers another.")
                     .small()
                     .color(theme::TEXT_DIM),
             );
-            if ui.add_enabled(self.view.key.on, egui::Button::new("Recalculate shadow map")).clicked() {
+            if ui.add_enabled(self.view.key.on, egui::Button::new("Redraw shadow map")).clicked() {
                 self.views.request_shadow_recalculation();
                 self.shadow_recalculation_feedback_pending = true;
                 self.shadow_recalculation_completed = false;
-                self.status = "Shadow-map rebuild requested; waiting for the 3D GPU pass.".into();
+                self.status = "Shadow-map redraw requested; waiting for the 3D GPU pass.".into();
                 ui.ctx().request_repaint();
             }
             if self.views.shadow_recalculation_pending() {
                 ui.label(
-                    egui::RichText::new("Rebuild pending: waiting for the 3D viewport GPU pass.")
+                    egui::RichText::new("Redraw pending: waiting for the 3D viewport GPU pass.")
                         .small()
                         .color(theme::ACCENT),
                 );
             } else if self.shadow_recalculation_completed {
                 ui.label(
-                    egui::RichText::new("Shadow map recalculated and submitted to the GPU.")
+                    egui::RichText::new("Shadow map redrawn. An unchanged picture is expected.")
                         .small()
                         .color(theme::ACCENT),
                 );

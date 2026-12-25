@@ -248,9 +248,12 @@ fn point_lights_affect_the_material_viewport() {
 
 #[test]
 #[ignore]
-fn gl_directional_key_light_populates_shadow_map() {
+fn directional_key_light_casts_a_visible_shadow() {
     let rs = render_state();
-    assert_eq!(rs.adapter.get_info().backend, wgpu::Backend::Gl, "test requires the OpenGL backend");
+    let gl = rs.adapter.get_info().backend == wgpu::Backend::Gl;
+    if std::env::var("WGPU_BACKEND").is_ok_and(|backend| backend.eq_ignore_ascii_case("gl")) {
+        assert!(gl, "OpenGL run did not obtain a GL adapter");
+    }
     // Receiver plane plus a one-unit occluder. The camera looks from -Z;
     // the key light comes from +Z/+Y, so the cube casts a visible shadow onto
     // the near half of the floor while a second floor point remains illuminated.
@@ -308,6 +311,9 @@ fn gl_directional_key_light_populates_shadow_map() {
         uvs,
         indices,
     ));
+    // Import normalizes every mesh into [-1, 1]; place the camera and the
+    // samples in that same space (fixture: center (0, 0.5, 0), 8 units wide).
+    let normalized = |p: Vec3| (p - Vec3::new(0.0, 0.5, 0.0)) * 0.25;
     let gpu_mesh = GpuMesh::new(&rs.device, &mesh);
     let mut engine = Engine::new(&rs, &gpu_mesh, (mesh.bounds_min, mesh.bounds_max), 128);
     engine.composite();
@@ -317,8 +323,8 @@ fn gl_directional_key_light_populates_shadow_map() {
     let cam = OrbitCam {
         yaw: std::f32::consts::PI,
         pitch: 0.60,
-        dist: 9.0,
-        target: Vec3::new(0.0, 0.8, 0.0),
+        dist: 4.0,
+        target: Vec3::ZERO,
         fov_y: 38.0_f32.to_radians(),
     };
     let size = [512, 512];
@@ -342,15 +348,20 @@ fn gl_directional_key_light_populates_shadow_map() {
     assert_eq!(views.shadow_rebuild_count(), initial_shadow_passes + 1, "explicit request must execute a fresh shadow pass");
     assert!(!views.shadow_recalculation_pending(), "request must clear only after shadow pass submission");
 
-    let shadow = views.gl_shadow_texture().expect("OpenGL directional shadow color target exists");
-    let shadow_pixels = read_texture(&rs.device, &rs.queue, shadow);
-    let written = shadow_pixels.chunks_exact(4)
-        .filter(|pixel| pixel[..3] != [255, 255, 255])
-        .count();
-    assert!(written > 100, "OpenGL directional shadow pass did not write depth values: {written}");
+    if gl {
+        let shadow = views.gl_shadow_texture().expect("OpenGL directional shadow color target exists");
+        let written = read_texture(&rs.device, &rs.queue, shadow)
+            .chunks_exact(4)
+            .filter(|pixel| pixel[..3] != [255, 255, 255])
+            .count();
+        assert!(written > 100, "OpenGL directional shadow pass did not write depth values: {written}");
+    }
 
     let lit = read_texture(&rs.device, &rs.queue, views.view3d.image());
     let lit_energy: u64 = lit.chunks_exact(4).map(|p| p[0] as u64 + p[1] as u64 + p[2] as u64).sum();
+    std::fs::create_dir_all("target/bake_test").unwrap();
+    let backend = if gl { "gl" } else { "native" };
+    image::save_buffer(format!("target/bake_test/key_shadow_{backend}.png"), &lit, size[0], size[1], image::ExtendedColorType::Rgba8).unwrap();
 
     // Compare two points on the same receiver plane: one inside the cube's
     // projected shadow and one outside it. A map full of valid depth values
@@ -376,10 +387,12 @@ fn gl_directional_key_light_populates_shadow_map() {
         }
         sum / count as f32
     };
-    let shadow_receiver = project_sample(Vec3::new(0.0, 0.002, -1.0));
-    let lit_receiver = project_sample(Vec3::new(2.0, 0.002, -1.0));
+    // The 45 degree light from +Z lays the box's shadow one unit toward the
+    // camera; two units to the side the same floor stays lit.
+    let shadow_receiver = project_sample(normalized(Vec3::new(0.0, 0.0, -1.0)));
+    let lit_receiver = project_sample(normalized(Vec3::new(2.0, 0.0, -1.0)));
     println!(
-        "  GL shadow receiver luminance: shadowed={shadow_receiver:.2}, lit={lit_receiver:.2}"
+        "  {backend} shadow receiver luminance: shadowed={shadow_receiver:.2}, lit={lit_receiver:.2}"
     );
     assert!(
         lit_receiver > 10.0 && shadow_receiver < lit_receiver * 0.75,
@@ -391,7 +404,7 @@ fn gl_directional_key_light_populates_shadow_map() {
     let unlit = read_texture(&rs.device, &rs.queue, views.view3d.image());
     let unlit_energy: u64 = unlit.chunks_exact(4).map(|p| p[0] as u64 + p[1] as u64 + p[2] as u64).sum();
     assert!(lit_energy > unlit_energy + 10_000,
-        "OpenGL directional key light did not affect the material preview: unlit={unlit_energy}, lit={lit_energy}");
+        "directional key light did not affect the material preview: unlit={unlit_energy}, lit={lit_energy}");
 
     rs.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
 }
