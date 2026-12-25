@@ -1186,6 +1186,24 @@ fn uv_tile_coordinates(uv_bounds: &[[f32; 4]], res: u32, tile_size: u32) -> Vec<
     tiles
 }
 
+/// One conservative scissor rectangle covering all tiles that can contain
+/// rasterized UV data or its dilation padding. A single draw per pass avoids
+/// replacing one full-screen draw with hundreds of per-tile draw submissions.
+fn uv_dilation_scissor(tiles: &[[u32; 2]], res: u32, tile_size: u32) -> Option<[u32; 4]> {
+    let (&[first_x, first_y], rest) = tiles.split_first()?;
+    let (mut min_x, mut min_y, mut max_x, mut max_y) =
+        (first_x, first_y, first_x, first_y);
+    for &[x, y] in rest {
+        min_x = min_x.min(x);
+        min_y = min_y.min(y);
+        max_x = max_x.max(x);
+        max_y = max_y.max(y);
+    }
+    let right = max_x.saturating_add(tile_size).min(res);
+    let bottom = max_y.saturating_add(tile_size).min(res);
+    Some([min_x, min_y, right.saturating_sub(min_x), bottom.saturating_sub(min_y)])
+}
+
 /// A-trous denoise passes for an AO ray count: 4 at Draft (16 rays) down to
 /// 1 at Ultra (384), keeping the leftover noise about the same.
 fn denoise_passes(ao_rays: u32) -> u32 {
@@ -2157,6 +2175,7 @@ pub struct BakeRun {
     in_flight: Arc<AtomicUsize>,
     uv_occlusion_tiles: usize,
     full_grid_tiles: usize,
+    uv_dilation_scissor_pixels: u64,
     custom_tiles: usize,
     postprocess_full_frame_dispatches: usize,
     pub report: Arc<BakeReport>,
@@ -2168,10 +2187,11 @@ impl BakeRun {
     }
 
     /// Live scheduling and post-processing workload for technical diagnostics.
-    pub fn tile_diagnostics(&self) -> (usize, usize, usize, usize, usize, usize) {
+    pub fn tile_diagnostics(&self) -> (usize, usize, u64, usize, usize, usize, usize) {
         (
             self.uv_occlusion_tiles,
             self.full_grid_tiles,
+            self.uv_dilation_scissor_pixels,
             self.custom_tiles,
             self.postprocess_full_frame_dispatches,
             self.next_tile,
@@ -2667,6 +2687,7 @@ impl GpuBaker {
         // Every rasterizable UV face and all 16 pixels of dilation padding are
         // conservatively covered. Empty tiles need no fragment shading.
         let uv_tiles = uv_tile_coordinates(&scene.uv_bounds, res, dilate_tile_size);
+        let uv_dilation_scissor = uv_dilation_scissor(&uv_tiles, res, dilate_tile_size);
         let full_grid_tiles = (res.div_ceil(dilate_tile_size) as usize).pow(2);
         let storage_usage = wgpu::TextureUsages::TEXTURE_BINDING
             | wgpu::TextureUsages::COPY_SRC
@@ -2720,13 +2741,8 @@ impl GpuBaker {
             let mut pass = gpu::pass(&mut encoder, "bake dilate", &att);
             pass.set_pipeline(&self.dilate);
             pass.set_bind_group(0, group, &[]);
-            for &[x, y] in &uv_tiles {
-                pass.set_scissor_rect(
-                    x,
-                    y,
-                    dilate_tile_size.min(res - x),
-                    dilate_tile_size.min(res - y),
-                );
+            if let Some([x, y, width, height]) = uv_dilation_scissor {
+                pass.set_scissor_rect(x, y, width, height);
                 pass.draw(0..3, 0..1);
             }
         }
@@ -2752,13 +2768,8 @@ impl GpuBaker {
                 let mut pass = gpu::pass(&mut encoder, "bake cage dilate", &att);
                 pass.set_pipeline(&self.dilate);
                 pass.set_bind_group(0, group, &[]);
-                for &[x, y] in &uv_tiles {
-                    pass.set_scissor_rect(
-                        x,
-                        y,
-                        dilate_tile_size.min(res - x),
-                        dilate_tile_size.min(res - y),
-                    );
+                if let Some([x, y, width, height]) = uv_dilation_scissor {
+                    pass.set_scissor_rect(x, y, width, height);
                     pass.draw(0..3, 0..1);
                 }
             }
@@ -2932,6 +2943,7 @@ impl GpuBaker {
             in_flight: Arc::new(AtomicUsize::new(0)),
             uv_occlusion_tiles,
             full_grid_tiles,
+            uv_dilation_scissor_pixels: uv_dilation_scissor.map_or(0, |r| u64::from(r[2]) * u64::from(r[3])),
             custom_tiles,
             postprocess_full_frame_dispatches,
             report,
