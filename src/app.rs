@@ -2595,8 +2595,7 @@ impl PainterApp {
             .collect()
         };
 
-        const FIRST_RUN_TUTORIAL_VERSION: u32 = 2;
-        let first_run_tutorial_open = prefs.tutorial_version < FIRST_RUN_TUTORIAL_VERSION;
+        let first_run_tutorial_open = prefs.tutorial_version < tutorial::TUTORIAL_VERSION;
         let show_welcome = prefs.show_welcome || first_run_tutorial_open;
         let mut app = PainterApp {
             rs,
@@ -4325,6 +4324,11 @@ impl PainterApp {
                 }
             });
             ui.menu_button("Help", |ui| {
+                if ui.button("Tutorial do Bastion").clicked() {
+                    self.open_tutorial();
+                    ui.close();
+                }
+                ui.separator();
                 if ui.button(theme::with_icon(icons::INFO, "Controls")).clicked() {
                     self.show_help = true;
                     ui.close();
