@@ -2033,11 +2033,11 @@ pub struct GpuBaker {
 }
 
 const TILE: u32 = 256;
-/// Vega-class integrated GPUs share WGL/GL time with viewport presentation.
-/// A 128² ray dispatch caused ~60 ms UI callback gaps; use 64² tiles and keep
-/// one GL dispatch in flight to preserve interactive frame time during baking.
-const GL_TILE: u32 = 64;
-const GL_MAX_IN_FLIGHT: usize = 1;
+/// 128² tiles reduce per-dispatch overhead on OpenGL. Keep one submission
+/// per UI pump and at most two in flight so the viewport can present between
+/// batches without serializing the entire bake behind 64² dispatches.
+const GL_TILE: u32 = 128;
+const GL_MAX_IN_FLIGHT: usize = 2;
 const GL_MAX_TILES_PER_PUMP: usize = 1;
 const CUSTOM_TILE: u32 = 128;
 const GL_CUSTOM_TILE: u32 = 64;
