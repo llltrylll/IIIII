@@ -76,7 +76,9 @@ impl PainterApp {
                             self.pending.push(Action::OpenProject(None));
                             close = true;
                         }
-                        if link_button(ui, icons::DOWNLOAD_SIMPLE, "Import a mesh…").clicked() {
+                        let import_mesh = link_button(ui, icons::DOWNLOAD_SIMPLE, "Import a mesh…");
+                        self.tutorial_import_target = Some(import_mesh.rect);
+                        if import_mesh.clicked() {
                             self.pending.push(Action::ImportMesh);
                             close = true;
                         }

@@ -929,6 +929,8 @@ pub struct PainterApp {
     engine_epoch: u64,
     /// The running batch only makes ID maps (from vertex colors).
     bake_id_only: bool,
+    /// The running batch only rebuilds Ambient Occlusion, preserving other maps.
+    bake_ao_only: bool,
     /// Immutable base settings shared by every Texture Set in the active bake batch.
     bake_batch_settings: Option<crate::bake::BakeSettings>,
     /// Optional per-set ID-source overrides used when restoring a saved project.
@@ -1013,9 +1015,11 @@ pub struct PainterApp {
     /// First-run comic tutorial: state and live UI targets for its callouts.
     first_run_tutorial_open: bool,
     first_run_tutorial_step: usize,
+    tutorial_import_target: Option<Rect>,
     tutorial_tool_target: Option<Rect>,
     tutorial_size_target: Option<Rect>,
     tutorial_opacity_target: Option<Rect>,
+    tutorial_top_controls_target: Option<Rect>,
     tutorial_image: Option<egui::TextureHandle>,
     show_about: bool,
     /// The welcome window (startup, or Help → Welcome).
@@ -2589,7 +2593,9 @@ impl PainterApp {
             .collect()
         };
 
-        let first_run_tutorial_open = !prefs.tutorial_seen;
+        const FIRST_RUN_TUTORIAL_VERSION: u32 = 2;
+        let first_run_tutorial_open = prefs.tutorial_version < FIRST_RUN_TUTORIAL_VERSION;
+        let show_welcome = prefs.show_welcome;
         let mut app = PainterApp {
             rs,
             mesh,
@@ -2620,6 +2626,7 @@ impl PainterApp {
             screen_candidate_indices: Vec::new(),
             engine_epoch: 0,
             bake_id_only: false,
+            bake_ao_only: false,
             bake_batch_settings: None,
             bake_batch_id_sources: None,
             bake_batch_followup_id_sets: std::collections::VecDeque::new(),
@@ -2672,16 +2679,18 @@ impl PainterApp {
             view_framed_mesh_id: None,
             pending: Vec::new(),
             layer_clipboard: None,
-            status: "Ready. Paint with LMB, orbit with Alt+LMB or RMB, pan with MMB.".into(),
+            status: "Ready. Open a project or import a mesh to begin painting.".into(),
             show_help: false,
             first_run_tutorial_open,
             first_run_tutorial_step: 0,
+            tutorial_import_target: None,
             tutorial_tool_target: None,
             tutorial_size_target: None,
             tutorial_opacity_target: None,
+            tutorial_top_controls_target: None,
             tutorial_image: None,
             show_about: false,
-            show_welcome: false,
+            show_welcome,
             welcome_tex: None,
             library: Default::default(),
             user_smarts: Vec::new(),
@@ -2785,6 +2794,7 @@ impl PainterApp {
         self.bake_batch_followup_id_sets.clear();
         self.deferred_id_rebake_sets.clear();
         self.bake_id_only = false;
+        self.bake_ao_only = false;
         self.id_color_pick_target = None;
         self.vertex_id.palette = None;
         self.vertex_id.panel = None;
@@ -4352,62 +4362,80 @@ impl PainterApp {
                     self.workspace = ws;
                 }
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("FOV").strong());
-                    let mut fov_degrees = self.cam.fov_y.to_degrees();
-                    let slider = egui::Slider::new(&mut fov_degrees, 10.0..=120.0)
-                        .suffix("°")
-                        .show_value(true);
-                    if ui.add_sized([190.0, 20.0], slider)
-                        .on_hover_text("Camera field of view")
-                        .changed()
-                    {
-                        self.cam.fov_y = fov_degrees.to_radians();
-                    }
-                    if ui.small_button("↺").on_hover_text("Reset FOV").clicked() {
-                        self.cam.fov_y = self.prefs.fov_deg.clamp(10.0, 120.0).to_radians();
-                    }
-                    if self.workspace == Workspace::Paint
-                        && self.tool == Tool::Paint
-                        && self.target == StrokeTarget::Content
-                    {
-                        ui.separator();
-                        ui.label(egui::RichText::new("Roughness").strong());
-                        ui.add_sized(
-                            [104.0, 20.0],
-                            egui::Slider::new(&mut self.brush.mat.rough, 0.0..=1.0).max_decimals(2),
-                        )
-                        .on_hover_text("Roughness applied by the current paint brush");
-                        ui.label(egui::RichText::new("Metallic").strong());
-                        ui.add_sized(
-                            [104.0, 20.0],
-                            egui::Slider::new(&mut self.brush.mat.metal, 0.0..=1.0).max_decimals(2),
-                        )
-                        .on_hover_text("Metallic value applied by the current paint brush");
-                    }
-                    ui.separator();
-                    ui.label(egui::RichText::new("Stabilizer").strong());
-                    let mut stabilize_on = self.brush.stabilize > 0.0;
-                    if ui.checkbox(&mut stabilize_on, "On").changed() {
-                        self.brush.stabilize = if stabilize_on { 20.0 } else { 0.0 };
-                    }
-                    let mut stabilize = self.brush.stabilize;
-                    if ui.add_sized(
-                        [110.0, 20.0],
-                        egui::Slider::new(&mut stabilize, 0.0..=200.0).show_value(true),
-                    )
-                    .on_hover_text("Lazy mouse: the brush trails the cursor on a string for smoother strokes")
-                    .changed()
-                    {
-                        self.brush.stabilize = stabilize;
-                    }
-                    if ui.small_button("↺").on_hover_text("Disable stabilizer").clicked() {
-                        self.brush.stabilize = 0.0;
-                    }
-                });
-            });
         });
+        self.top_controls(ui);
+    }
+
+    fn top_controls(&mut self, ui: &mut egui::Ui) {
+        let controls = egui::Frame::new()
+            .fill(theme::PANEL)
+            .inner_margin(egui::Margin::symmetric(8, 3))
+            .show(ui, |ui| {
+                egui::ScrollArea::horizontal()
+                    .id_salt("top_controls_scroll")
+                    .auto_shrink([false, false])
+                    .max_height(30.0)
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("FOV").strong());
+                            let mut fov_degrees = self.cam.fov_y.to_degrees();
+                            let slider = egui::Slider::new(&mut fov_degrees, 10.0..=120.0)
+                                .suffix("°")
+                                .show_value(true);
+                            if ui.add_sized([170.0, 20.0], slider)
+                                .on_hover_text("Camera field of view")
+                                .changed()
+                            {
+                                self.cam.fov_y = fov_degrees.to_radians();
+                            }
+                            if ui.small_button("↺").on_hover_text("Reset FOV").clicked() {
+                                self.cam.fov_y = self.prefs.fov_deg.clamp(10.0, 120.0).to_radians();
+                            }
+
+                            if self.workspace == Workspace::Paint
+                                && self.tool == Tool::Paint
+                                && self.target == StrokeTarget::Content
+                            {
+                                ui.separator();
+                                ui.label(egui::RichText::new("Roughness").strong());
+                                ui.add_sized(
+                                    [92.0, 20.0],
+                                    egui::Slider::new(&mut self.brush.mat.rough, 0.0..=1.0).max_decimals(2),
+                                )
+                                .on_hover_text("Roughness applied by the current paint brush");
+                                ui.label(egui::RichText::new("Metallic").strong());
+                                ui.add_sized(
+                                    [92.0, 20.0],
+                                    egui::Slider::new(&mut self.brush.mat.metal, 0.0..=1.0).max_decimals(2),
+                                )
+                                .on_hover_text("Metallic value applied by the current paint brush");
+                            }
+
+                            if self.workspace == Workspace::Paint {
+                                ui.separator();
+                                ui.label(egui::RichText::new("Stabilizer").strong());
+                                let mut stabilize_on = self.brush.stabilize > 0.0;
+                                if ui.checkbox(&mut stabilize_on, "On").changed() {
+                                    self.brush.stabilize = if stabilize_on { 20.0 } else { 0.0 };
+                                }
+                                let mut stabilize = self.brush.stabilize;
+                                if ui.add_sized(
+                                    [100.0, 20.0],
+                                    egui::Slider::new(&mut stabilize, 0.0..=200.0).show_value(true),
+                                )
+                                .on_hover_text("Lazy mouse: the brush trails the cursor on a string for smoother strokes")
+                                .changed()
+                                {
+                                    self.brush.stabilize = stabilize;
+                                }
+                                if ui.small_button("↺").on_hover_text("Disable stabilizer").clicked() {
+                                    self.brush.stabilize = 0.0;
+                                }
+                            }
+                        });
+                    });
+            });
+        self.tutorial_top_controls_target = Some(controls.response.rect);
     }
 
     fn layer_menu_items(&mut self, ui: &mut egui::Ui) {
@@ -6417,9 +6445,11 @@ impl eframe::App for PainterApp {
         let _trace_frame = crate::startup_trace::frame();
         let start = Instant::now();
         let ctx = ui.ctx().clone();
+        self.tutorial_import_target = None;
         self.tutorial_tool_target = None;
         self.tutorial_size_target = None;
         self.tutorial_opacity_target = None;
+        self.tutorial_top_controls_target = None;
         self.frame_interval_ms = ctx.input(|i| i.stable_dt.max(0.0) * 1000.0);
         self.ppp = ctx.pixels_per_point();
         {

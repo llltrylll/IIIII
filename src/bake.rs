@@ -1779,6 +1779,33 @@ impl BakeReport {
         self.finished.load(Ordering::Acquire)
     }
 
+    /// Keeps the full-bake report intact while replacing only the AO timing
+    /// and coverage values after a selective Ambient Occlusion rebake.
+    pub fn with_ambient_occlusion_from(&self, ao_report: &BakeReport) -> BakeReport {
+        BakeReport {
+            source: self.source.clone(),
+            triangles: self.triangles,
+            parts: self.parts,
+            hard_edges: self.hard_edges,
+            resolution: ao_report.resolution,
+            rays_per_texel: ao_report.rays_per_texel,
+            prep_seconds: ao_report.prep_seconds,
+            edge_max_distance: self.edge_max_distance,
+            id_regions: self.id_regions.clone(),
+            matched_names: self.matched_names,
+            used_cage: self.used_cage,
+            baked: (self.baked & !(1 << 0)) | (ao_report.baked & (1 << 0)),
+            custom: self.custom.clone(),
+            from_cache: ao_report.from_cache,
+            started: ao_report.started.clone(),
+            gpu_seconds: AtomicU32::new(ao_report.gpu_seconds.load(Ordering::Relaxed)),
+            finished: AtomicBool::new(ao_report.finished.load(Ordering::Acquire)),
+            valid_texels: AtomicU32::new(ao_report.valid_texels.load(Ordering::Relaxed)),
+            missed_texels: AtomicU32::new(ao_report.missed_texels.load(Ordering::Relaxed)),
+            filled_texels: AtomicU32::new(ao_report.filled_texels.load(Ordering::Relaxed)),
+        }
+    }
+
     /// Keeps the full-bake report intact while replacing only the ID-region
     /// index with the metadata for a separately rebaked ID texture.
     pub fn with_id_regions_from(&self, id_report: &BakeReport) -> BakeReport {
@@ -2006,14 +2033,12 @@ pub struct GpuBaker {
 }
 
 const TILE: u32 = 256;
-/// OpenGL's 128² work units avoid the excessive dispatch overhead of 64²
-/// tiles while keeping a two-dispatch queue on integrated GPUs. One tile is
-/// submitted per UI pump so viewport presentation still gets a frame between
-/// submissions; completion callbacks bound the number of queued GPU jobs.
-const GL_TILE: u32 = 128;
-const GL_MAX_IN_FLIGHT: usize = 2;
+/// Vega-class integrated GPUs share WGL/GL time with viewport presentation.
+/// A 128² ray dispatch caused ~60 ms UI callback gaps; use 64² tiles and keep
+/// one GL dispatch in flight to preserve interactive frame time during baking.
+const GL_TILE: u32 = 64;
+const GL_MAX_IN_FLIGHT: usize = 1;
 const GL_MAX_TILES_PER_PUMP: usize = 1;
-/// Custom maps retain smaller GL tiles; Vulkan keeps its original tile size.
 const CUSTOM_TILE: u32 = 128;
 const GL_CUSTOM_TILE: u32 = 64;
 const MAX_IN_FLIGHT: usize = 3;

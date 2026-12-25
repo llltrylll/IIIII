@@ -208,33 +208,23 @@ impl PainterApp {
 
             section(ui, "Lighting");
             ui.label(
-                egui::RichText::new("Shadows update automatically when the light, model or visible parts change. Use this to force a fresh directional shadow-map render without changing the current viewport mode. This is not a mesh-map bake.")
+                egui::RichText::new("Rebake only the Ambient Occlusion shadow channel for the active Texture Set. Curvature, cavity, thickness, ID and painted map fixes are preserved. This is independent of the real-time key light.")
                     .small()
                     .color(theme::TEXT_DIM),
             );
-            if ui.add_enabled(self.view.key.on, egui::Button::new("Recalculate shadows")).clicked() {
-                self.views.request_shadow_recalculation();
-                self.shadow_recalculation_feedback_pending = true;
-                self.shadow_recalculation_completed = false;
-                self.status = "Directional shadow-map recalculation requested.".into();
-                ui.ctx().request_repaint();
+            let can_rebake_ao = self.engine.has_bake && self.bake_job.is_none();
+            if ui.add_enabled(can_rebake_ao, egui::Button::new("Recalculate shadow / AO map")).clicked() {
+                self.start_bake_ambient_occlusion(ui.ctx());
             }
-            if self.views.shadow_recalculation_pending() {
+            if !self.engine.has_bake {
                 ui.label(
-                    egui::RichText::new("Recalculation queued: waiting for the 3D viewport GPU pass.")
+                    egui::RichText::new("Run a full mesh-map bake once before recalculating Ambient Occlusion.")
                         .small()
-                        .color(theme::ACCENT),
+                        .color(theme::TEXT_DIM),
                 );
-            } else if self.shadow_recalculation_completed {
+            } else if self.bake_job.is_some() {
                 ui.label(
-                    egui::RichText::new("Directional shadow map recalculated.")
-                        .small()
-                        .color(theme::ACCENT),
-                );
-            }
-            if !self.view.key.on {
-                ui.label(
-                    egui::RichText::new("Enable the directional key light in Lighting first.")
+                    egui::RichText::new("Wait for the current bake to finish before updating Ambient Occlusion.")
                         .small()
                         .color(theme::TEXT_DIM),
                 );
