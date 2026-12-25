@@ -4409,7 +4409,7 @@ mod vertex_color_id_source_tests {
 
 #[cfg(test)]
 mod uv_tile_coordinate_tests {
-    use super::uv_tile_coordinates;
+    use super::{uv_dilation_scissor, uv_tile_coordinates};
 
     #[test]
     fn schedules_only_tiles_intersecting_uv_bounds_and_dilation() {
@@ -4436,5 +4436,14 @@ mod uv_tile_coordinate_tests {
     fn uv_bounds_cover_the_texture_when_islands_reach_both_edges() {
         let tiles = uv_tile_coordinates(&[[0.0, 0.0, 1.0, 1.0]], 256, 128);
         assert_eq!(tiles, vec![[0, 0], [128, 0], [0, 128], [128, 128]]);
+    }
+
+    #[test]
+    fn dilation_scissor_contains_every_occupied_tile_without_per_tile_draws() {
+        let tiles = [[0, 0], [128, 0], [256, 128], [384, 384]];
+        assert_eq!(uv_dilation_scissor(&tiles, 512, 128), Some([0, 0, 512, 512]));
+        assert_eq!(uv_dilation_scissor(&[[128, 256], [256, 256]], 512, 128), Some([128, 256, 256, 128]));
+        assert_eq!(uv_dilation_scissor(&[[384, 384]], 500, 128), Some([384, 384, 116, 116]));
+        assert_eq!(uv_dilation_scissor(&[], 2048, 128), None);
     }
 }
