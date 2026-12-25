@@ -208,23 +208,16 @@ impl PainterApp {
 
             section(ui, "Lighting");
             ui.label(
-                egui::RichText::new("Shadows update on their own when the light, the model or visible parts change. This button only redraws the shadow map for troubleshooting, so the picture normally stays the same. There is no floor: shadows appear where one part of the model covers another.")
+                egui::RichText::new("Shadows update automatically when the light, model or visible parts change. This action redraws the map and switches to a direct visibility view: black is shadowed, white is lit.")
                     .small()
                     .color(theme::TEXT_DIM),
             );
-            if ui.add_enabled(self.view.key.on, egui::Button::new("Redraw shadow map")).clicked() {
-                self.views.request_shadow_recalculation();
-                self.shadow_recalculation_feedback_pending = true;
-                self.shadow_recalculation_completed = false;
-                self.status = "Shadow-map redraw requested; waiting for the 3D GPU pass.".into();
-                ui.ctx().request_repaint();
-            }
-            if ui.add_enabled(self.view.key.on, egui::Button::new("Inspect shadow visibility")).clicked() {
+            if ui.add_enabled(self.view.key.on, egui::Button::new("Rebuild and inspect shadows")).clicked() {
                 self.view.mode = ViewMode::ShadowVisibility;
                 self.views.request_shadow_recalculation();
                 self.shadow_recalculation_feedback_pending = true;
                 self.shadow_recalculation_completed = false;
-                self.status = "Shadow visibility diagnostic requested; black is shadowed and white is lit.".into();
+                self.status = "Shadow map rebuild requested; displaying the direct visibility factor when ready.".into();
                 ui.ctx().request_repaint();
             }
             if self.view.mode == ViewMode::ShadowVisibility
@@ -241,7 +234,7 @@ impl PainterApp {
                 );
             } else if self.shadow_recalculation_completed {
                 ui.label(
-                    egui::RichText::new("Shadow map redrawn. An unchanged picture is expected.")
+                    egui::RichText::new("Shadow map redrawn; direct visibility factor displayed.")
                         .small()
                         .color(theme::ACCENT),
                 );
