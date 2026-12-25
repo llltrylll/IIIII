@@ -2824,11 +2824,15 @@ impl GpuBaker {
             .into_iter()
             .map(|[x, y]| [x, y, 0])
             .collect();
-        // Custom maps use their own tile size but the same conservative UV coverage.
+        // Custom targets must be initialized over the complete image: their
+        // exported pixels outside UV islands are deliberately zero.
         let custom_tile = if self.is_gl { GL_CUSTOM_TILE } else { CUSTOM_TILE };
-        let custom_tiles = uv_tile_coordinates(&scene.uv_bounds, res, custom_tile);
         for g in 0..custom.len() as u32 {
-            tiles.extend(custom_tiles.iter().map(|&[x, y]| [x, y, 1 + g]));
+            for y in (0..res).step_by(custom_tile as usize) {
+                for x in (0..res).step_by(custom_tile as usize) {
+                    tiles.push([x, y, 1 + g]);
+                }
+            }
         }
         BakeRun {
             res,
