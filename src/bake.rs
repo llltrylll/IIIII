@@ -2867,13 +2867,25 @@ impl GpuBaker {
             });
         }
 
-        let tile_size = dilate_tile_size;
         let uv_occlusion_tiles = uv_tiles.len();
         let mut tiles: Vec<[u32; 3]> = uv_tiles.iter().map(|&[x, y]| [x, y, 0]).collect();
         // Custom targets must be initialized over the complete image: their
         // exported pixels outside UV islands are deliberately zero.
         let custom_tile = if self.is_gl { GL_CUSTOM_TILE } else { CUSTOM_TILE };
-        for g in 0..custom.len() as u32 {
+        let custom_count = custom.len();
+        let custom_tiles = custom_count * (res.div_ceil(custom_tile) as usize).pow(2);
+        let mut postprocess_full_frame_dispatches = 1 + denoise_passes(
+            if settings.bakes(0) || settings.bakes(2) { settings.ao_rays } else { 0 }
+        ) as usize + 6 + custom_count * 4;
+        if settings.baked_maps() & 0b110_0010 != 0 {
+            let mut step = res.next_power_of_two() / 2;
+            while step >= 1 {
+                postprocess_full_frame_dispatches += 1;
+                step /= 2;
+            }
+            postprocess_full_frame_dispatches += 1 + 2 + 1 + 1;
+        }
+        for g in 0..custom_count as u32 {
             for y in (0..res).step_by(custom_tile as usize) {
                 for x in (0..res).step_by(custom_tile as usize) {
                     tiles.push([x, y, 1 + g]);
@@ -2903,22 +2915,8 @@ impl GpuBaker {
             in_flight: Arc::new(AtomicUsize::new(0)),
             uv_occlusion_tiles,
             full_grid_tiles,
-            custom_tiles: custom.len() * (res.div_ceil(custom_tile) as usize).pow(2),
-            postprocess_full_frame_dispatches: {
-                let baked = settings.baked_maps();
-                let ao_rays = if settings.bakes(0) || settings.bakes(2) { settings.ao_rays } else { 0 };
-                let mut count = 1 + denoise_passes(ao_rays) as usize + 6 + custom.len() * 4;
-                if baked & 0b110_0010 != 0 {
-                    let mut step = res.next_power_of_two() / 2;
-                    let mut jfa_steps = 0usize;
-                    while step >= 1 {
-                        jfa_steps += 1;
-                        step /= 2;
-                    }
-                    count += 1 + 2 + 1 + jfa_steps + 1;
-                }
-                count
-            },
+            custom_tiles,
+            postprocess_full_frame_dispatches,
             report,
         }
     }
