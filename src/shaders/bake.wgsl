@@ -888,7 +888,8 @@ fn cs_occlusion(@builtin(global_invocation_id) gid: vec3<u32>) {
     // A hit within the active cutoff is sufficient to close the requested
     // visibility map(s) for this ray. When Cavity is disabled the host sets
     // this to AO distance, so any in-range hit is enough for AO.
-    early_hit_distance = u.b.z;
+    let flags = u32(u.g.w + 0.5);
+    early_hit_distance = select(u.b.z, u.b.y, (flags & 8u) != 0u);
     for (var i = 0u; i < ao_n; i++) {
         let r = hammersley(i, ao_n, shift_ao);
         let j = rand2(seed ^ (i * 0x02e5be93u + 17u)) - 0.5;

@@ -400,6 +400,12 @@ impl BakeSettings {
         (self.maps & ALL_MAPS) | ALWAYS_MAPS
     }
 
+    /// Flag bit passed to the bake shader: when Cavity is disabled, AO-only
+    /// rays may stop at the AO distance after their first accepted hit.
+    fn ao_only_cutoff_flag(&self) -> u32 {
+        u32::from(!self.bakes(2)) << 3
+    }
+
     /// The custom maps this bake makes (the first [`MAX_CUSTOM_MAPS`]).
     pub fn baked_custom(&self) -> &[CustomMap] {
         &self.custom[..self.custom.len().min(MAX_CUSTOM_MAPS)]
@@ -518,13 +524,6 @@ impl BakeSettings {
     /// whenever AO or cavity is enabled; it can be skipped on texels where both
     /// outputs are already zero. Optional maps disabled by the user contribute
     /// no rays.
-    /// Distance at which the AO/cavity visibility query can stop after its
-    /// first accepted hit. Without Cavity, AO only needs to know that any
-    /// hit occurred within the AO search range.
-    fn occlusion_early_hit_distance(&self) -> f32 {
-        if self.bakes(2) { self.cavity_distance } else { self.ao_distance }
-    }
-
     pub fn total_rays_per_texel(&self) -> u32 {
         // A low-poly-only bake traces a single projection ray per texel.
         let projection = if self.high_poly.is_some() { self.aa * self.aa } else { 1 };
@@ -2607,7 +2606,7 @@ impl GpuBaker {
             b: [
                 if s.bakes(0) || s.bakes(2) { s.ao_rays as f32 } else { 0.0 },
                 s.ao_distance,
-                s.occlusion_early_hit_distance(),
+                s.cavity_distance,
                 if s.bakes(3) { s.thickness_rays as f32 } else { 0.0 },
             ],
             c: [s.thickness_distance, if s.bakes(4) { s.sky_rays as f32 } else { 0.0 }, s.sky_cone_deg.to_radians().cos(), s.curvature_radius],
@@ -2620,7 +2619,7 @@ impl GpuBaker {
                 height_range(s.front, s.rear * if s.builds_cage() { scene.cage_reach / s.front.max(1e-6) } else { 1.0 }, cage.is_some().then_some(scene.cage_reach)),
                 s.baked_maps() as f32,
                 2.0 * scene.uv_scale / res as f32,
-                (u32::from(s.builds_cage()) | u32::from(s.ignore_backfaces) << 1 | u32::from(s.fill_misses) << 2) as f32,
+                (u32::from(s.builds_cage()) | u32::from(s.ignore_backfaces) << 1 | u32::from(s.fill_misses) << 2 | s.ao_only_cutoff_flag()) as f32,
             ],
             cust: [[0.0; 4]; CUSTOM_PER_TEXTURE * 3],
         };
@@ -3062,11 +3061,11 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn ao_only_uses_ao_range_for_early_hit_cutoff() {
+    fn ao_only_cutoff_flag_is_set_only_when_cavity_map_is_disabled() {
         let mut settings = BakeSettings::default();
-        assert_eq!(settings.occlusion_early_hit_distance(), settings.cavity_distance);
+        assert_eq!(settings.ao_only_cutoff_flag(), 0);
         settings.maps &= !(1 << 2);
-        assert_eq!(settings.occlusion_early_hit_distance(), settings.ao_distance);
+        assert_eq!(settings.ao_only_cutoff_flag(), 8);
     }
 
     #[test]
