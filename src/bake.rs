@@ -2781,8 +2781,8 @@ impl GpuBaker {
         // scheduling frames while a bake is active so queue completion callbacks
         // progress there; never call device.poll from a background thread.
         ctx.request_repaint_after(std::time::Duration::from_millis(16));
-        // OpenGL shares the integrated GPU with viewport presentation. Two 128²
-        // tiles recover throughput without returning to three 256² dispatches.
+        // OpenGL shares the integrated GPU with viewport presentation. Keep
+        // dispatches small and one-at-a-time so a bake does not monopolize frames.
         // Vulkan retains 256² tiles and its wider queue for throughput.
         let max_in_flight = if self.is_gl { GL_MAX_IN_FLIGHT } else { MAX_IN_FLIGHT };
         let max_tiles_per_pump = if self.is_gl { GL_MAX_TILES_PER_PUMP } else { MAX_IN_FLIGHT };
