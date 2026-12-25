@@ -929,8 +929,6 @@ pub struct PainterApp {
     engine_epoch: u64,
     /// The running batch only makes ID maps (from vertex colors).
     bake_id_only: bool,
-    /// The running batch only rebuilds Ambient Occlusion, preserving other maps.
-    bake_ao_only: bool,
     /// Immutable base settings shared by every Texture Set in the active bake batch.
     bake_batch_settings: Option<crate::bake::BakeSettings>,
     /// Optional per-set ID-source overrides used when restoring a saved project.
@@ -2626,7 +2624,6 @@ impl PainterApp {
             screen_candidate_indices: Vec::new(),
             engine_epoch: 0,
             bake_id_only: false,
-            bake_ao_only: false,
             bake_batch_settings: None,
             bake_batch_id_sources: None,
             bake_batch_followup_id_sets: std::collections::VecDeque::new(),
@@ -2794,7 +2791,6 @@ impl PainterApp {
         self.bake_batch_followup_id_sets.clear();
         self.deferred_id_rebake_sets.clear();
         self.bake_id_only = false;
-        self.bake_ao_only = false;
         self.id_color_pick_target = None;
         self.vertex_id.palette = None;
         self.vertex_id.panel = None;

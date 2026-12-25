@@ -1652,7 +1652,7 @@ impl ViewRenderer {
             bsize: (engine.bounds().1 - engine.bounds().0).extend(0.0).to_array(),
             bg: [s.bg_color[0], s.bg_color[1], s.bg_color[2], s.bg_intensity],
             bg2: [s.bg_blur, s.background as u32 as f32, s.emission, 0.0],
-            light_vp: Self::light_view_proj(engine, s).to_cols_array_2d(),
+            light_vp: Self::light_view_proj_from_bounds(engine.bounds(), s).to_cols_array_2d(),
             sun: s.key.direction(s.env_rotation).extend(s.key.intensity).to_array(),
             sun_c: [s.key.color[0], s.key.color[1], s.key.color[2], if s.key.on { 1.0 } else { 0.0 }],
             clip: [
@@ -1682,10 +1682,10 @@ impl ViewRenderer {
         }
     }
 
-    /// Orthographic projection from the key light covering the mesh's
-    /// bounding sphere.
-    fn light_view_proj(engine: &Engine, s: &ViewSettings) -> Mat4 {
-        let (lo, hi) = engine.bounds();
+    /// Orthographic projection from the key light covering only the geometry
+    /// currently visible in the 3D viewport.
+    fn light_view_proj_from_bounds(bounds: (Vec3, Vec3), s: &ViewSettings) -> Mat4 {
+        let (lo, hi) = bounds;
         let center = (lo + hi) * 0.5;
         let r = ((hi - lo).length() * 0.5).max(1e-3) * 1.05;
         let l = s.key.direction(s.env_rotation);
@@ -1700,6 +1700,47 @@ impl ViewRenderer {
             Vec4::new(0.0, 0.0, -near / (far - near), 1.0),
         );
         proj * view
+    }
+
+    fn visible_mesh_bounds(
+        vertices: &[crate::mesh::Vertex],
+        indices: &[u32],
+        sets: &[crate::mesh::MeshSet],
+        tri_object: &[u32],
+        shown: &[usize],
+        hidden_objects: &[bool],
+    ) -> Option<(Vec3, Vec3)> {
+        let mut lo = Vec3::splat(f32::INFINITY);
+        let mut hi = Vec3::splat(f32::NEG_INFINITY);
+        let mut found = false;
+
+        for &set_index in shown {
+            let Some(set) = sets.get(set_index) else { continue };
+            for triangle in set.tris.clone() {
+                if tri_object
+                    .get(triangle as usize)
+                    .and_then(|object| hidden_objects.get(*object as usize))
+                    .copied()
+                    .unwrap_or(false)
+                {
+                    continue;
+                }
+                let first = triangle as usize * 3;
+                let Some(corners) = indices.get(first..first.saturating_add(3)) else { continue };
+                for &index in corners {
+                    let Some(vertex) = vertices.get(index as usize) else { continue };
+                    let position = Vec3::from_array(vertex.pos);
+                    if !position.is_finite() {
+                        continue;
+                    }
+                    lo = lo.min(position);
+                    hi = hi.max(position);
+                    found = true;
+                }
+            }
+        }
+
+        found.then_some((lo, hi))
     }
 
     #[cfg(test)]
@@ -1745,14 +1786,13 @@ impl ViewRenderer {
     /// direction and the mesh bounds; visible index ranges account for hidden sets
     /// and imported objects.
     fn shadow_cache_key(
-        engine: &Engine,
         mesh: &GpuMesh,
         shown: &[usize],
-        settings: &ViewSettings,
+        light_view_proj: Mat4,
         hidden_objects: &[bool],
         key: &mut Vec<u32>,
     ) {
-        make_shadow_cache_key(Self::light_view_proj(engine, settings), mesh.index_count, &mesh.sets, shown, key);
+        make_shadow_cache_key(light_view_proj, mesh.index_count, &mesh.sets, shown, key);
         key.extend([mesh.mesh_id as u32, (mesh.mesh_id >> 32) as u32]);
         key.extend(hidden_objects.iter().map(|hidden| if *hidden { 1 } else { 0 }));
     }
@@ -1909,6 +1949,20 @@ impl ViewRenderer {
         self.shown_sets.extend(
             (0..mesh.sets.len()).filter(|&k| !self.set_looks.get(k).is_some_and(|l| l.hidden))
         );
+        let shown = &self.shown_sets;
+        let visible_bounds = source_mesh.and_then(|source| {
+            Self::visible_mesh_bounds(
+                &source.vertices,
+                &source.indices,
+                &source.sets,
+                &source.tri_object,
+                shown,
+                hidden_objects,
+            )
+        });
+        let light_view_proj = visible_bounds
+            .map(|bounds| Self::light_view_proj_from_bounds(bounds, settings))
+            .unwrap_or_else(|| Self::light_view_proj_from_bounds(engines[0].bounds(), settings));
 
         // The material textures and environment usually remain unchanged across
         // frames. Recreating these bind groups every frame forces repeated driver
@@ -1922,6 +1976,7 @@ impl ViewRenderer {
                 continue;
             }
             let mut g = Self::base_globals(engine, settings, size, settings.mode);
+            g.light_vp = light_view_proj.to_cols_array_2d();
             if let Some(mask) = overlays.and_then(|o| o.vertex_id_mask) {
                 g.id_color = mask.id_color;
                 g.id_more = mask.id_more;
@@ -1958,8 +2013,6 @@ impl ViewRenderer {
         }
         let bg = &self.view_bind_groups[0].as_ref().expect("the viewport needs at least one Texture Set").bind_group;
         let transparent = settings.background == Background::Transparent;
-        let shown = &self.shown_sets;
-
         let t = &self.view3d;
         let mut encoder = rs.device.create_command_encoder(&Default::default());
 
@@ -2027,7 +2080,7 @@ impl ViewRenderer {
 
         let mut shadow_rebuilt = false;
         if settings.key.on {
-            Self::shadow_cache_key(engines[0], mesh, shown, settings, hidden_objects, &mut self.shadow_key_scratch);
+            Self::shadow_cache_key(mesh, shown, light_view_proj, hidden_objects, &mut self.shadow_key_scratch);
             if self.force_shadow_rebuild || self.shadow_key.as_ref() != Some(&self.shadow_key_scratch) {
                 self.shadow_key.get_or_insert_with(Vec::new).clone_from(&self.shadow_key_scratch);
                 let shadow_bg = rs.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -2340,6 +2393,63 @@ mod object_visibility_index_tests {
         let (packed, draw_ranges) = filter_indices_by_object(&indices, &owners, &ranges, 2, &[false, true]);
         assert_eq!(packed, [0, 1, 4, 5]);
         assert_eq!(draw_ranges, vec![0..4]);
+    }
+}
+
+#[cfg(test)]
+mod visible_shadow_bounds_tests {
+    use super::ViewRenderer;
+    use crate::mesh::{MeshSet, Vertex};
+    use glam::Vec3;
+
+    fn vertex(pos: [f32; 3]) -> Vertex {
+        Vertex { pos, normal: [0.0, 1.0, 0.0], uv: [0.0; 2], tangent: [1.0, 0.0, 0.0, 1.0] }
+    }
+
+    fn set(start: u32, end: u32) -> MeshSet {
+        MeshSet { name: "test".into(), tris: start..end, edges: 0..0, seams: 0..0 }
+    }
+
+    #[test]
+    fn shadow_bounds_only_include_shown_sets_and_unhidden_objects() {
+        let vertices = [
+            vertex([0.0, 0.0, 0.0]),
+            vertex([1.0, 0.0, 0.0]),
+            vertex([0.0, 1.0, 0.0]),
+            vertex([100.0, 100.0, 100.0]),
+            vertex([101.0, 100.0, 100.0]),
+            vertex([100.0, 101.0, 100.0]),
+        ];
+        let indices = [0, 1, 2, 3, 4, 5];
+        let sets = [set(0, 1), set(1, 2)];
+        let owners = [0, 1];
+
+        let bounds = ViewRenderer::visible_mesh_bounds(
+            &vertices, &indices, &sets, &owners, &[0, 1], &[false, true],
+        ).expect("the visible triangle should produce bounds");
+
+        assert_eq!(bounds.0, Vec3::ZERO);
+        assert_eq!(bounds.1, Vec3::new(1.0, 1.0, 0.0));
+    }
+
+    #[test]
+    fn shadow_bounds_follow_visible_texture_sets() {
+        let vertices = [
+            vertex([0.0, 0.0, 0.0]),
+            vertex([1.0, 0.0, 0.0]),
+            vertex([0.0, 1.0, 0.0]),
+            vertex([8.0, 8.0, 8.0]),
+            vertex([9.0, 8.0, 8.0]),
+            vertex([8.0, 9.0, 8.0]),
+        ];
+        let indices = [0, 1, 2, 3, 4, 5];
+        let sets = [set(0, 1), set(1, 2)];
+        let bounds = ViewRenderer::visible_mesh_bounds(
+            &vertices, &indices, &sets, &[], &[1], &[],
+        ).expect("the shown texture set should produce bounds");
+
+        assert_eq!(bounds.0, Vec3::new(8.0, 8.0, 8.0));
+        assert_eq!(bounds.1, Vec3::new(9.0, 9.0, 8.0));
     }
 }
 
