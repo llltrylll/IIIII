@@ -2535,6 +2535,8 @@ mod gl_view_shader_tests {
         assert!(!gl.contains("@binding(16) var shadow_map"));
         assert!(!gl.contains("@binding(17) var shadow_samp"));
         assert!(gl.contains("fn key_shadow(p: vec3<f32>, gn: vec3<f32>) -> f32 {"));
+        assert!(gl.contains("if (g.bg2.w > 0.5 && i32(g.params.x) != 26) {"),
+            "custom preview must not suppress the Shadow Visibility diagnostic");
         assert!(gl.contains("let encoded = textureLoad(t_wpos, coord, 0).rgb;"));
         assert!(gl.contains("return lit / 9.0;"));
         assert!(gl.contains("var t_spec: texture_2d<f32>"));
