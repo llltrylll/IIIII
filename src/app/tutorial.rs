@@ -56,7 +56,7 @@ impl PainterApp {
         }
     }
 
-    fn first_run_tutorial(&mut self, ctx: &egui::Context) {
+    pub(super) fn first_run_tutorial(&mut self, ctx: &egui::Context) {
         if !self.first_run_tutorial_open || self.workspace != Workspace::Paint {
             return;
         }
@@ -92,7 +92,7 @@ impl PainterApp {
         }
         .map(|r| r.expand(7.0).intersect(screen));
 
-        let painter = ctx.layer_painter(LayerId::new(Order::Foreground, Id::new("bastion_tutorial_dim")));
+        let painter = ctx.layer_painter(LayerId::new(Order::Foreground, Id::unique("bastion_tutorial_dim")));
         let dim = Color32::from_black_alpha(174);
         if let Some(target) = target.filter(|r| r.is_positive()) {
             // Four rectangles make a real transparent cut-out around the
@@ -154,7 +154,7 @@ impl PainterApp {
         }
 
         let step_info = &STEPS[step];
-        egui::Area::new(Id::new("bastion_first_run_comic"))
+        egui::Area::new(Id::unique("bastion_first_run_comic"))
             .order(Order::Foreground)
             .fixed_pos(bubble_pos)
             .show(ctx, |ui| {
@@ -173,11 +173,11 @@ impl PainterApp {
                             };
                             if let Some(texture) = self.tutorial_images[sprite_index].as_ref() {
                                 ui.add(
-                                    egui::Image::new((texture.id(), vec2(132.0, 166.0)))
-                                        .fit_to_contain(),
+                                    egui::Image::new((texture.id(), vec2(132.0, 141.0)))
+                                        ,
                                 );
                             } else {
-                                ui.allocate_ui(vec2(132.0, 166.0), |ui| {
+                                ui.allocate_ui(vec2(132.0, 141.0), |ui| {
                                     ui.centered_and_justified(|ui| {
                                         ui.label(egui::RichText::new("B").size(64.0).strong().color(GOLD));
                                     });
