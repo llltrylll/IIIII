@@ -212,10 +212,17 @@ impl PainterApp {
                     .small()
                     .color(theme::TEXT_DIM),
             );
-            let can_recalculate_shadows = self.bake_job.is_none();
-            if ui.add_enabled(can_recalculate_shadows, egui::Button::new("Recalculate shadows"))
-                .on_hover_text("Rebake AO from the currently visible geometry. A Texture Set without an earlier full bake gets its initial maps first.")
+            let shadow_button = if self.pending_shadow_recalculation {
+                "Shadow recalculation queued"
+            } else if self.bake_job.is_some() {
+                "Queue shadow recalculation"
+            } else {
+                "Recalculate shadows"
+            };
+            if ui.button(shadow_button)
+                .on_hover_text("Rebake AO from the currently visible geometry. A Texture Set without an earlier full bake gets its initial maps first. Clicking during another bake queues the request.")
                 .clicked()
+                && !self.pending_shadow_recalculation
             {
                 self.start_recalculate_shadows(ui.ctx());
             }
@@ -225,9 +232,15 @@ impl PainterApp {
                         .small()
                         .color(theme::TEXT_DIM),
                 );
+            } else if self.pending_shadow_recalculation {
+                ui.label(
+                    egui::RichText::new("Shadow recalculation is queued and will start automatically after the current bake batch.")
+                        .small()
+                        .color(theme::TEXT_DIM),
+                );
             } else if self.bake_job.is_some() {
                 ui.label(
-                    egui::RichText::new("Wait for the current bake to finish before updating Ambient Occlusion.")
+                    egui::RichText::new("The next click queues shadow recalculation after the current bake batch.")
                         .small()
                         .color(theme::TEXT_DIM),
                 );
