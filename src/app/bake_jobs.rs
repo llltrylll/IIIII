@@ -273,6 +273,27 @@ impl PainterApp {
         self.start_bake_set(self.sets.active, ctx);
     }
 
+    /// Recalculate shadows on the active Texture Set. If that set has never
+    /// had a complete map bake, create its initial maps first; otherwise bake
+    /// only AO and merge it into the existing packed map texture.
+    pub(super) fn start_recalculate_shadows(&mut self, ctx: &egui::Context) {
+        if self.bake_job.is_some() {
+            self.status = "A bake is already running; the shadow update was not started.".into();
+            return;
+        }
+
+        if self.engine.has_bake {
+            self.start_bake_ambient_occlusion(ctx);
+        } else {
+            let set_name = self.mesh.sets.get(self.sets.active)
+                .map_or("active Texture Set", |set| set.name.as_str());
+            self.start_bake(ctx);
+            self.status = format!(
+                "{set_name} has no previous mesh-map bake; generating its initial maps before shadows can be recalculated."
+            );
+        }
+    }
+
     /// An explicit ID source selection in the Bake window applies to every
     /// Texture Set for subsequent full bakes. The source actually baked stays
     /// per-set and is updated only when a bake completes.
@@ -666,12 +687,25 @@ impl PainterApp {
                 }
                 Ok(Ok(Prepared::Scene(mut scene, key))) => {
                     let res = self.set_engines().get(set).map_or(self.engine.res, |e| e.res);
+                    // The GPU UV raster must use the same visibility-filtered
+                    // indices as CPU BVH preparation; using self.gpu_mesh here
+                    // would still rasterize hidden objects into the AO target.
+                    let filtered_gpu_mesh = if self.bake_ao_only {
+                        let visible_mesh = visible_shadow_bake_mesh(
+                            &self.mesh,
+                            &self.sets.hidden,
+                            &self.hidden_objects,
+                        );
+                        Some(GpuMesh::new(&self.rs.device, &visible_mesh))
+                    } else {
+                        None
+                    };
                     let started = {
-                        let (baker, rs, mesh) = (
+                        let (baker, rs) = (
                             self.baker.as_ref().expect("a bake job initializes the GPU baker"),
                             &self.rs,
-                            &self.gpu_mesh,
                         );
+                        let mesh = filtered_gpu_mesh.as_ref().unwrap_or(&self.gpu_mesh);
                         out_of_memory_guard(&rs.device, || baker.start_owned(&rs.device, &rs.queue, mesh, &mut scene, &settings, res))
                     };
                     match started {
