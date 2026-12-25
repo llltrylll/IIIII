@@ -254,12 +254,6 @@ impl PainterApp {
             self.status = "A bake is already running; the AO update was not started.".into();
             return;
         }
-        if !self.engine.has_bake {
-            self.status = "Run a full mesh-map bake once before recalculating Ambient Occlusion.".into();
-            return;
-        }
-
-        self.ensure_valid_full_bake_id_source();
         self.bake_id_only = false;
         self.bake_ao_only = true;
         self.sets.bake_queue.clear();
@@ -273,9 +267,9 @@ impl PainterApp {
         self.start_bake_set(self.sets.active, ctx);
     }
 
-    /// Recalculate shadows on the active Texture Set. If that set has never
-    /// had a complete map bake, create its initial maps first; otherwise bake
-    /// only AO and merge it into the existing packed map texture.
+    /// Recalculate only Ambient Occlusion on the active Texture Set, using
+    /// visible geometry. On an unbaked set this initializes AO alone; on a
+    /// baked set it merges the new AO into the existing packed maps.
     pub(super) fn start_recalculate_shadows(&mut self, ctx: &egui::Context) {
         if self.bake_job.is_some() {
             self.pending_shadow_recalculation = true;
@@ -283,16 +277,7 @@ impl PainterApp {
             return;
         }
 
-        if self.engine.has_bake {
-            self.start_bake_ambient_occlusion(ctx);
-        } else {
-            let set_name = self.mesh.sets.get(self.sets.active)
-                .map_or_else(|| "active Texture Set".to_owned(), |set| set.name.clone());
-            self.start_bake(ctx);
-            self.status = format!(
-                "{set_name} has no previous mesh-map bake; generating its initial maps before shadows can be recalculated."
-            );
-        }
+        self.start_bake_ambient_occlusion(ctx);
     }
 
     /// An explicit ID source selection in the Bake window applies to every
@@ -597,8 +582,14 @@ impl PainterApp {
             if id_only {
                 engine.replace_id_map(maps, report);
             } else if ao_only {
-                if !engine.replace_ambient_occlusion_map(maps, report) {
-                    return false;
+                if engine.has_bake {
+                    if !engine.replace_ambient_occlusion_map(maps, report) {
+                        return false;
+                    }
+                } else {
+                    // First shadow bake: install the AO-only result and leave
+                    // every other not-yet-baked channel at its neutral value.
+                    engine.set_maps(maps, report);
                 }
             } else {
                 engine.set_maps(maps, report);
