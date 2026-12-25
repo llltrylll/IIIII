@@ -71,40 +71,83 @@ fn facing(cos_angle: f32) -> f32 {
     return smoothstep(lim, min(lim + 0.15, 1.0), cos_angle);
 }
 
-// Estimate the maximum linear-depth change across half a pixel from the
-// surface's own projected slope. This accounts for MSAA sample locations being
-// offset from the projected texel center without adding a broad fixed bias.
-fn subpixel_depth_slack(
-    clip: vec4<f32>,
-    ndc: vec3<f32>,
-    world_dx: vec3<f32>,
-    world_dy: vec3<f32>,
-) -> f32 {
+// Access to the screen-paint depth target. OpenGL swaps this block for a
+// single-sample packed-color version (see `stamp_shader_source`).
+// BEGIN scene depth
+fn scene_samples() -> u32 {
+    return textureNumSamples(depth_map);
+}
+
+fn scene_depth(sp: vec2<i32>, sample: u32) -> f32 {
+    return lin_depth(textureLoad(depth_map, sp, i32(sample)));
+}
+// END scene depth
+
+// Where the GPU took each depth sample inside its pixel: the standard 4x
+// pattern, or the pixel center for a single-sample target.
+fn sample_position(sample: u32, count: u32) -> vec2<f32> {
+    if (count != 4u) {
+        return vec2<f32>(0.5, 0.5);
+    }
+    if (sample == 0u) {
+        return vec2<f32>(0.375, 0.125);
+    }
+    if (sample == 1u) {
+        return vec2<f32>(0.875, 0.375);
+    }
+    if (sample == 2u) {
+        return vec2<f32>(0.125, 0.625);
+    }
+    return vec2<f32>(0.625, 0.875);
+}
+
+// Change of 1/w per screen pixel across the triangle being rasterized. 1/w is
+// affine in screen space, so this gives the triangle's exact depth at the
+// places the depth target was sampled, at any viewing angle.
+fn inv_w_gradient(clip: vec4<f32>, world_dx: vec3<f32>, world_dy: vec3<f32>) -> vec2<f32> {
     let clip_dx = u.view_proj * vec4<f32>(world_dx, 0.0);
     let clip_dy = u.view_proj * vec4<f32>(world_dy, 0.0);
     let inv_w2 = 1.0 / (clip.w * clip.w);
-    let ndc_dx = (clip_dx.xyz * clip.w - clip.xyz * clip_dx.w) * inv_w2;
-    let ndc_dy = (clip_dy.xyz * clip.w - clip.xyz * clip_dy.w) * inv_w2;
-    let screen_dx = vec2<f32>(ndc_dx.x * u.view.x * 0.5, -ndc_dx.y * u.view.y * 0.5);
-    let screen_dy = vec2<f32>(ndc_dy.x * u.view.x * 0.5, -ndc_dy.y * u.view.y * 0.5);
-
-    // Derivative of linear view depth with respect to NDC depth.
-    let near = u.clip.x;
-    let far = u.clip.y;
-    let denom = far - ndc.z * (far - near);
-    let depth_dz = near * far * (far - near) / max(denom * denom, 1e-12);
-    let depth_dx = ndc_dx.z * depth_dz;
-    let depth_dy = ndc_dy.z * depth_dz;
-
+    let half_view = vec2<f32>(0.5, -0.5) * u.view.xy;
+    let screen_dx = (clip_dx.xy * clip.w - clip.xy * clip_dx.w) * inv_w2 * half_view;
+    let screen_dy = (clip_dy.xy * clip.w - clip.xy * clip_dy.w) * inv_w2 * half_view;
+    let inv_w_dx = -clip_dx.w * inv_w2;
+    let inv_w_dy = -clip_dy.w * inv_w2;
     let det = screen_dx.x * screen_dy.y - screen_dx.y * screen_dy.x;
-    if (abs(det) <= 1e-8) {
-        return 0.0;
+    if (abs(det) <= 1e-12) {
+        return vec2<f32>(0.0);
     }
-    let grad_x = (depth_dx * screen_dy.y - depth_dy * screen_dx.y) / det;
-    let grad_y = (screen_dx.x * depth_dy - screen_dy.x * depth_dx) / det;
-    // A sample can be displaced by at most half a pixel on either axis.
-    // Bound the allowance so a near-grazing surface cannot mask a real occluder.
-    return clamp(0.5 * (abs(grad_x) + abs(grad_y)), 0.0, 0.01);
+    return vec2<f32>(
+        inv_w_dx * screen_dy.y - screen_dx.y * inv_w_dy,
+        screen_dx.x * inv_w_dy - screen_dy.x * inv_w_dx,
+    ) / det;
+}
+
+// World size of one screen pixel at view depth `w`.
+fn pixel_footprint(w: f32) -> f32 {
+    let focal = length(vec3<f32>(u.view_proj[0].y, u.view_proj[1].y, u.view_proj[2].y));
+    return 2.0 * w / (u.view.y * focal);
+}
+
+// Whether a neighboring pixel, on the side of the texel, shows this
+// triangle's own plane.
+fn visible_beside(sp: vec2<i32>, screen: vec2<f32>, inv_w: f32, gradient: vec2<f32>, tolerance: f32) -> bool {
+    let side = select(vec2<i32>(-1), vec2<i32>(1), screen >= vec2<f32>(sp) + 0.5);
+    for (var k = 0u; k < 3u; k++) {
+        var step = side;
+        if (k == 0u) {
+            step.y = 0;
+        } else if (k == 1u) {
+            step.x = 0;
+        }
+        let q = clamp(sp + step, vec2<i32>(0), vec2<i32>(u.view.xy) - 1);
+        let offset = vec2<f32>(q) + 0.5 - screen;
+        let expected = 1.0 / clamp(inv_w + dot(gradient, offset), inv_w * 0.5, inv_w * 2.0);
+        if (abs(scene_depth(q, 0u) - expected) <= tolerance) {
+            return true;
+        }
+    }
+    return false;
 }
 
 // Where a surface point lands on screen, if the 3D camera sees it (z = how
@@ -127,8 +170,7 @@ fn project(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     }
     if (u.proj.y < 0.5) {
         let sp = clamp(vec2<i32>(screen), vec2<i32>(0), vec2<i32>(u.view.xy) - 1);
-        let scene = textureLoad(depth_map, sp, 0);
-        if (lin_depth(ndc.z) > lin_depth(scene) * 1.01 + 0.005) {
+        if (lin_depth(ndc.z) > scene_depth(sp, 0u) * 1.01 + 0.005) {
             return vec3<f32>(0.0);
         }
     }
@@ -157,40 +199,39 @@ fn project_uv(
     var visibility = 1.0;
     if (u.proj.y < 0.5) {
         let sp = clamp(vec2<i32>(screen), vec2<i32>(0), vec2<i32>(u.view.xy) - 1);
-        // The UV-rasterized point does not generally coincide with an MSAA
-        // sample. Account for the face's subpixel depth slope, then estimate
-        // how much of this screen pixel is actually covered by the target.
-        let surface_linear = lin_depth(ndc.z);
-        let slope_slack = subpixel_depth_slack(clip, ndc, world_dx, world_dy);
-        let epsilon = max(max(0.0005, surface_linear * 0.0001), slope_slack);
-        let sample_count = textureNumSamples(depth_map);
-        if (sample_count == 0u) {
+        // The texel rarely projects onto a depth sample. Compare each sample
+        // with this triangle's depth *at that sample*, so slope never reads
+        // as occlusion. The pixel-sized tolerance covers samples that fall on
+        // a neighboring face across a crease.
+        let count = scene_samples();
+        if (count == 0u) {
             return vec3<f32>(0.0);
         }
-        var visible_samples = 0u;
-        var foreground_samples = 0u;
-        for (var sample = 0u; sample < sample_count; sample++) {
-            let sample_depth = lin_depth(textureLoad(depth_map, sp, i32(sample)));
-            if (abs(surface_linear - sample_depth) <= epsilon) {
-                visible_samples += 1u;
-            } else if (sample_depth < surface_linear - epsilon) {
-                foreground_samples += 1u;
+        let inv_w = 1.0 / clip.w;
+        let gradient = inv_w_gradient(clip, world_dx, world_dy);
+        let tolerance = pixel_footprint(clip.w);
+        var hidden_samples = 0u;
+        for (var sample = 0u; sample < count; sample++) {
+            let offset = vec2<f32>(sp) + sample_position(sample, count) - screen;
+            let expected = 1.0 / clamp(inv_w + dot(gradient, offset), inv_w * 0.5, inv_w * 2.0);
+            let scene = scene_depth(sp, sample);
+            if (scene >= expected - tolerance) {
+                continue;
             }
-        }
-        // Matching samples give exact fractional coverage at ordinary edges.
-        // If none match and no sample belongs to a closer surface, the face may
-        // simply cover less than one MSAA sample (a subpixel sliver). Give that
-        // texel one sample's worth of coverage instead of leaving a dead pixel.
-        // Any genuinely closer sample still blocks this fallback, so hidden
-        // geometry cannot paint through a foreground occluder.
-        if (visible_samples == 0u) {
-            if (foreground_samples > 0u) {
-                return vec3<f32>(0.0);
+            // With one sample per pixel it can land just across a crease, on
+            // the neighboring face. Only for such tiny gaps, ask the next
+            // pixels on the texel's side of the sample; a real occluder sits
+            // much farther in front and stays blocking.
+            if (count == 1u && scene >= expected - 4.0 * tolerance && visible_beside(sp, screen, inv_w, gradient, tolerance)) {
+                continue;
             }
-            visibility = 1.0 / f32(sample_count);
-        } else {
-            visibility = f32(visible_samples) / f32(sample_count);
+            hidden_samples += 1u;
         }
+        // A closer surface covering part of the pixel gives fractional paint.
+        if (hidden_samples == count) {
+            return vec3<f32>(0.0);
+        }
+        visibility = 1.0 - f32(hidden_samples) / f32(count);
     }
     return vec3<f32>(screen, face * visibility);
 }

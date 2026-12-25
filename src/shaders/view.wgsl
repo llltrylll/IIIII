@@ -518,10 +518,10 @@ fn fs_paint_depth_gl(in: MeshOut) -> @location(0) vec4<f32> {
     if (dot(in.n, in.n) <= 1e-12 || dot(in.n, g.cam_pos.xyz - in.wpos) <= 0.0) {
         discard;
     }
-    let near = g.clip.x;
     let far = g.clip.y;
-    let denom = max(far - in.clip.z * (far - near), 1e-20);
-    let linear_depth = near * far / denom;
+    // Clip-space w is the view depth itself. Rebuilding it from the hardware
+    // depth value loses several bits close to the far plane.
+    let linear_depth = (g.view_proj * vec4<f32>(in.wpos, 1.0)).w;
     return vec4<f32>(pack_depth24(linear_depth / far), 1.0);
 }
 

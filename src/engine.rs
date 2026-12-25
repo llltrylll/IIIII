@@ -1277,64 +1277,24 @@ fn stamp_shader_source(gl_depth_color: bool) -> String {
 
     const DEPTH_BINDING: &str = "@group(0) @binding(4) var depth_map: texture_depth_multisampled_2d;";
     const COLOR_BINDING: &str = "@group(0) @binding(4) var depth_map: texture_2d<f32>;";
-    const UNPACK: &str = r#"
-fn unpack_depth24(packed: vec4<f32>) -> f32 {
-    let bytes = vec3<u32>(round(clamp(packed.rgb, vec3<f32>(0.0), vec3<f32>(1.0)) * 255.0));
-    let value = (bytes.x << 16u) | (bytes.y << 8u) | bytes.z;
-    return f32(value) / 16777215.0;
-}
-"#;
     assert_eq!(source.matches(DEPTH_BINDING).count(), 1, "stamp depth binding must remain unique");
     source = source.replacen(DEPTH_BINDING, COLOR_BINDING, 1);
 
-    const LINEAR_DEPTH: &str = "fn lin_depth(z: f32) -> f32 {";
-    assert_eq!(source.matches(LINEAR_DEPTH).count(), 1, "stamp linear-depth helper must remain unique");
-    source = source.replacen(LINEAR_DEPTH, &format!("{UNPACK}\n{LINEAR_DEPTH}"), 1);
+    const PACKED_DEPTH: &str = r#"
+fn scene_samples() -> u32 {
+    return 1u;
+}
 
-    const POSITION_LOAD: &str = r#"let scene = textureLoad(depth_map, sp, 0);
-        if (lin_depth(ndc.z) > lin_depth(scene) * 1.01 + 0.005) {"#;
-    const POSITION_LOAD_GL: &str = r#"let scene = unpack_depth24(textureLoad(depth_map, sp, 0)) * u.clip.y;
-        if (lin_depth(ndc.z) > scene * 1.01 + 0.005) {"#;
-    assert_eq!(source.matches(POSITION_LOAD).count(), 1, "stamp position depth load must remain unique");
-    source = source.replacen(POSITION_LOAD, POSITION_LOAD_GL, 1);
-
-    const MULTISAMPLE_VISIBILITY: &str = r#"        let sample_count = textureNumSamples(depth_map);
-        if (sample_count == 0u) {
-            return vec3<f32>(0.0);
-        }
-        var visible_samples = 0u;
-        var foreground_samples = 0u;
-        for (var sample = 0u; sample < sample_count; sample++) {
-            let sample_depth = lin_depth(textureLoad(depth_map, sp, i32(sample)));
-            if (abs(surface_linear - sample_depth) <= epsilon) {
-                visible_samples += 1u;
-            } else if (sample_depth < surface_linear - epsilon) {
-                foreground_samples += 1u;
-            }
-        }
-        // Matching samples give exact fractional coverage at ordinary edges.
-        // If none match and no sample belongs to a closer surface, the face may
-        // simply cover less than one MSAA sample (a subpixel sliver). Give that
-        // texel one sample's worth of coverage instead of leaving a dead pixel.
-        // Any genuinely closer sample still blocks this fallback, so hidden
-        // geometry cannot paint through a foreground occluder.
-        if (visible_samples == 0u) {
-            if (foreground_samples > 0u) {
-                return vec3<f32>(0.0);
-            }
-            visibility = 1.0 / f32(sample_count);
-        } else {
-            visibility = f32(visible_samples) / f32(sample_count);
-        }"#;
-    const SINGLE_SAMPLE_VISIBILITY: &str = r#"        // OpenGL uses a single-sample packed-depth target. Keep the same
-        // foreground rejection and slope-aware tolerance as the Vulkan path.
-        let sample_depth = unpack_depth24(textureLoad(depth_map, sp, 0)) * u.clip.y;
-        if (sample_depth < surface_linear - epsilon) {
-            return vec3<f32>(0.0);
-        }
-        visibility = 1.0;"#;
-    assert_eq!(source.matches(MULTISAMPLE_VISIBILITY).count(), 1, "stamp multisample visibility block must remain unique");
-    source = source.replacen(MULTISAMPLE_VISIBILITY, SINGLE_SAMPLE_VISIBILITY, 1);
+fn scene_depth(sp: vec2<i32>, sample: u32) -> f32 {
+    let packed = textureLoad(depth_map, sp, 0);
+    let bytes = vec3<u32>(round(clamp(packed.rgb, vec3<f32>(0.0), vec3<f32>(1.0)) * 255.0));
+    let value = (bytes.x << 16u) | (bytes.y << 8u) | bytes.z;
+    return f32(value) / 16777215.0 * u.clip.y;
+}
+"#;
+    let start = source.find("// BEGIN scene depth").expect("stamp scene depth block start");
+    let end = source.find("// END scene depth").expect("stamp scene depth block end");
+    source.replace_range(start..end, PACKED_DEPTH);
     source
 }
 
@@ -1349,11 +1309,10 @@ mod stamp_shader_variant_tests {
         assert!(source.contains("var depth_map: texture_2d<f32>;"));
         assert!(!source.contains("var depth_map: texture_multisampled_2d<f32>;"));
         assert!(!source.contains("textureNumSamples(depth_map)"));
-        assert_eq!(source.matches("unpack_depth24(textureLoad(depth_map, sp, 0))").count(), 2);
-        assert!(source.contains("let sample_depth = unpack_depth24(textureLoad(depth_map, sp, 0)) * u.clip.y;"));
-        assert!(source.contains("if (sample_depth < surface_linear - epsilon)"));
-        assert!(source.contains("visibility = 1.0;"));
-        assert!(!source.contains("lin_depth(unpack_depth24(textureLoad(depth_map"));
+        assert!(source.contains("return 1u;"));
+        assert!(source.contains("f32(value) / 16777215.0 * u.clip.y"));
+        // Both backends share one visibility test.
+        assert!(source.contains("if (scene >= expected - tolerance) {"));
         let depth_writer = include_str!("shaders/view.wgsl");
         assert!(depth_writer.contains("pack_depth24(linear_depth / far)"), "GL depth writer stores normalized linear view depth");
 

@@ -641,7 +641,7 @@ impl PainterApp {
                     view: [w as f32, h as f32, 0.0, 0.0],
                     view2d: [0.0; 4],
                     brush: [size * 0.5, hardness, flow, symmetry],
-                    clip: [crate::viewport::NEAR, crate::viewport::FAR, if tip.is_some() { 1.0 } else { 0.0 }, 0.0],
+                    clip: [cam.clip_planes().0, cam.clip_planes().1, if tip.is_some() { 1.0 } else { 0.0 }, 0.0],
                     proj: [projection as u32 as f32, if paint_through { 1.0 } else { 0.0 }, 85f32.to_radians().cos(), 0.0],
                 };
                 let raw: Vec<([f32; 4], f32)> = stamps.iter().map(|&s| (s, 1.0)).collect();
