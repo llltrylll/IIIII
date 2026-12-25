@@ -564,7 +564,14 @@ impl PainterApp {
             let _ = tx.send(prepared);
             ctx.request_repaint();
         });
-        self.bake_job = Some(BakeJob::Preparing { rx, cancel, settings, id_only, set });
+        self.bake_job = Some(BakeJob::Preparing {
+            rx,
+            cancel,
+            settings,
+            id_only,
+            set,
+            phase_started: Instant::now(),
+        });
         self.status = if self.bake_ao_only {
             "Preparing Ambient Occlusion shadow-map update…".into()
         } else if self.mesh.sets.len() > 1 {
@@ -663,7 +670,7 @@ impl PainterApp {
         // clear a whole batch without overlapping borrows of PainterApp.
         let Some(job) = self.bake_job.take() else { return };
         match job {
-            BakeJob::Preparing { rx, cancel, settings, id_only, set } => match rx.try_recv() {
+            BakeJob::Preparing { rx, cancel, settings, id_only, set, phase_started } => match rx.try_recv() {
                 Ok(Ok(Prepared::Cached(entry))) => {
                     let uploaded = {
                         let rs = &self.rs;
@@ -720,7 +727,14 @@ impl PainterApp {
                     };
                     match started {
                         Ok(run) => {
-                            self.bake_job = Some(BakeJob::Running { run, key, settings, id_only, set });
+                            self.bake_job = Some(BakeJob::Running {
+                                run,
+                                key,
+                                settings,
+                                id_only,
+                                set,
+                                phase_started: Instant::now(),
+                            });
                             ctx.request_repaint();
                         }
                         Err(e) => {
@@ -736,7 +750,14 @@ impl PainterApp {
                     self.abort_bake_batch(ctx);
                 }
                 Err(mpsc::TryRecvError::Empty) => {
-                    self.bake_job = Some(BakeJob::Preparing { rx, cancel, settings, id_only, set });
+                    self.bake_job = Some(BakeJob::Preparing {
+                        rx,
+                        cancel,
+                        settings,
+                        id_only,
+                        set,
+                        phase_started,
+                    });
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.fail_mcp_bake("The bake preparation stopped unexpectedly.");
@@ -744,7 +765,7 @@ impl PainterApp {
                     self.abort_bake_batch(ctx);
                 }
             },
-            BakeJob::Running { mut run, key, settings, id_only, set } => {
+            BakeJob::Running { mut run, key, settings, id_only, set, phase_started } => {
                 let pumped = {
                     let (baker, rs) = (
                         self.baker.as_ref().expect("a running bake owns an initialized GPU baker"),
@@ -759,7 +780,14 @@ impl PainterApp {
                         self.abort_bake_batch(ctx);
                     }
                     Ok(None) => {
-                        self.bake_job = Some(BakeJob::Running { run, key, settings, id_only, set });
+                        self.bake_job = Some(BakeJob::Running {
+                            run,
+                            key,
+                            settings,
+                            id_only,
+                            set,
+                            phase_started,
+                        });
                     }
                     Ok(Some(maps)) => {
                         let report = run.report.clone();
