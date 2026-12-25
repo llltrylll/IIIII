@@ -4353,6 +4353,24 @@ impl PainterApp {
                     if ui.small_button("↺").on_hover_text("Reset FOV").clicked() {
                         self.cam.fov_y = self.prefs.fov_deg.clamp(10.0, 120.0).to_radians();
                     }
+                    if self.workspace == Workspace::Paint
+                        && self.tool == Tool::Paint
+                        && self.target == StrokeTarget::Content
+                    {
+                        ui.separator();
+                        ui.label(egui::RichText::new("Roughness").strong());
+                        ui.add_sized(
+                            [104.0, 20.0],
+                            egui::Slider::new(&mut self.brush.mat.rough, 0.0..=1.0).max_decimals(2),
+                        )
+                        .on_hover_text("Roughness applied by the current paint brush");
+                        ui.label(egui::RichText::new("Metallic").strong());
+                        ui.add_sized(
+                            [104.0, 20.0],
+                            egui::Slider::new(&mut self.brush.mat.metal, 0.0..=1.0).max_decimals(2),
+                        )
+                        .on_hover_text("Metallic value applied by the current paint brush");
+                    }
                     ui.separator();
                     ui.label(egui::RichText::new("Stabilizer").strong());
                     let mut stabilize_on = self.brush.stabilize > 0.0;
