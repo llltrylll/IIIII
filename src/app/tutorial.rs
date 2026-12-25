@@ -129,9 +129,8 @@ impl PainterApp {
         let height = 238.0;
         let bubble_pos = if step == 0 {
             pos2(
-                screen.left() + 14.0,
-                (screen.center().y - height * 0.5)
-                    .clamp(screen.top() + 8.0, screen.bottom() - height - 8.0),
+                (screen.right() - width - 14.0).max(screen.left() + 10.0),
+                screen.top() + 12.0,
             )
         } else {
             pos2(
