@@ -955,7 +955,7 @@ impl PainterApp {
                             shortcut(ui, "F", "Enquadrar malha");
                             ui.separator();
                             ui.label(egui::RichText::new("F4  Mostrar / ocultar este guia").small().color(theme::TEXT_DIM));
-                            ui.label(egui::RichText::new("Alt + RMB: orbitar · MMB: mover").small().color(theme::TEXT_DIM));
+                            ui.label(egui::RichText::new("RMB: orbitar · MMB: mover").small().color(theme::TEXT_DIM));
                         });
                 });
         }
