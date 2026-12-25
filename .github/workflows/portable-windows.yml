@@ -36,6 +36,14 @@ jobs:
           python -m pip install --disable-pip-version-check "Pillow>=10,<13"
           python scripts/render_bastion_tutorial.py
 
+      - name: Upload rendered Bastion pose previews
+        uses: actions/upload-artifact@v7
+        with:
+          name: Bastion-Tutorial-Poses-Preview
+          path: assets/tutorial/generated/*.png
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Preserve generated Bastion poses in this branch
         shell: pwsh
         run: |
@@ -46,6 +54,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             git commit -m "assets(tutorial): add rendered Bastion comic poses"
             if ($LASTEXITCODE -ne 0) { throw "Could not commit generated tutorial poses" }
+            git fetch origin $env:GITHUB_REF_NAME
+            if ($LASTEXITCODE -ne 0) { throw "Could not fetch the latest branch head" }
+            git rebase "origin/$env:GITHUB_REF_NAME"
+            if ($LASTEXITCODE -ne 0) { throw "Could not rebase generated poses onto the latest branch head" }
             git push origin "HEAD:$env:GITHUB_REF_NAME"
             if ($LASTEXITCODE -ne 0) { throw "Could not push generated tutorial poses" }
           } else {
