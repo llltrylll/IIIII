@@ -267,30 +267,47 @@ impl PainterApp {
         self.start_bake_set(self.sets.active, ctx);
     }
 
-    /// Rebuilds only the active Texture Set's Ambient Occlusion shadow map.
-    /// The completed AO channel is merged into the current packed map texture,
-    /// preserving curvature, cavity, thickness, ID and all painted map fixes.
+    /// Rebuilds the Ambient Occlusion map for every visible Texture Set that
+    /// already has a complete bake. Each set receives its own UV-target pass,
+    /// while all currently visible sets and imported objects remain occluders.
+    /// Other packed mesh maps and painted fixes are preserved.
     pub(super) fn start_bake_ambient_occlusion(&mut self, ctx: &egui::Context) {
         if self.bake_job.is_some() {
             self.status = "A bake is already running; the AO update was not started.".into();
             return;
         }
+
+        let engines = self.set_engines();
+        let has_bake = engines.iter().map(|engine| engine.has_bake).collect::<Vec<_>>();
+        let targets = visible_baked_shadow_targets(
+            self.sets.active,
+            &self.sets.hidden,
+            &has_bake,
+        );
+        if targets.is_empty() {
+            self.status = "No visible Texture Set has a previous full bake. Bake a visible set before recalculating AO.".into();
+            return;
+        }
+
+        self.ensure_valid_full_bake_id_source();
         self.bake_id_only = false;
         self.bake_ao_only = true;
-        self.sets.bake_queue.clear();
+        self.sets.bake_queue = targets.iter().skip(1).copied().collect();
         let mut settings = self.bake_settings.clone();
         settings.maps = 1 << 0;
         settings.custom.clear();
         self.bake_batch_settings = Some(settings);
         self.bake_batch_id_sources = None;
         self.bake_batch_followup_id_sets.clear();
-        self.status = "Recalculating Ambient Occlusion shadow map…".into();
-        self.start_bake_set(self.sets.active, ctx);
+        self.status = format!(
+            "Recalculating Ambient Occlusion for {} visible Texture Set(s)…",
+            targets.len()
+        );
+        self.start_bake_set(targets[0], ctx);
     }
 
-    /// Recalculate only Ambient Occlusion on the active Texture Set, using
-    /// visible geometry. On an unbaked set this initializes AO alone; on a
-    /// baked set it merges the new AO into the existing packed maps.
+    /// Refresh AO on all visible Texture Sets. If the active visible set has
+    /// never had a full bake, initialize it first, then run the AO-only batch.
     pub(super) fn start_recalculate_shadows(&mut self, ctx: &egui::Context) {
         if self.bake_job.is_some() {
             self.pending_shadow_recalculation = true;
@@ -298,7 +315,19 @@ impl PainterApp {
             return;
         }
 
-        self.start_bake_ambient_occlusion(ctx);
+        let active_visible = !self.sets.hidden.get(self.sets.active).copied().unwrap_or(false);
+        if active_visible && !self.engine.has_bake {
+            let set_name = self.mesh.sets.get(self.sets.active)
+                .map_or_else(|| "active Texture Set".to_owned(), |set| set.name.clone());
+            self.start_bake(ctx);
+            // After its first full bake, refresh AO on every visible set.
+            self.pending_shadow_recalculation = true;
+            self.status = format!(
+                "{set_name} has no previous mesh-map bake; generating its initial maps before recalculating AO for visible Texture Sets."
+            );
+        } else {
+            self.start_bake_ambient_occlusion(ctx);
+        }
     }
 
     /// An explicit ID source selection in the Bake window applies to every
