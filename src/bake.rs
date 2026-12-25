@@ -2151,12 +2151,32 @@ pub struct BakeRun {
     next_tile: usize,
     done_tiles: Arc<AtomicUsize>,
     in_flight: Arc<AtomicUsize>,
+    uv_occlusion_tiles: usize,
+    full_grid_tiles: usize,
+    custom_tiles: usize,
+    postprocess_full_frame_dispatches: usize,
     pub report: Arc<BakeReport>,
 }
 
 impl BakeRun {
     pub fn progress(&self) -> f32 {
         self.done_tiles.load(Ordering::Relaxed) as f32 / self.tiles.len().max(1) as f32
+    }
+
+    /// Live scheduling and post-processing workload for technical diagnostics.
+    pub fn tile_diagnostics(&self) -> (usize, usize, usize, usize, usize, usize) {
+        (
+            self.uv_occlusion_tiles,
+            self.full_grid_tiles,
+            self.custom_tiles,
+            self.postprocess_full_frame_dispatches,
+            self.next_tile,
+            self.done_tiles.load(Ordering::Relaxed),
+        )
+    }
+
+    pub fn total_tiles(&self) -> usize {
+        self.tiles.len()
     }
 }
 
@@ -2628,6 +2648,11 @@ impl GpuBaker {
             low_corners, low_draws, cage: cage_vertices,
         } = uploads;
         let res = res.min(MAX_BAKE_RES);
+        let dilate_tile_size = if self.is_gl { GL_TILE } else { TILE };
+        // Every rasterizable UV face and all 16 pixels of dilation padding are
+        // conservatively covered. Empty tiles need no fragment shading.
+        let uv_tiles = uv_tile_coordinates(&scene.uv_bounds, res, dilate_tile_size);
+        let full_grid_tiles = (res.div_ceil(dilate_tile_size) as usize).pow(2);
         let storage_usage = wgpu::TextureUsages::TEXTURE_BINDING
             | wgpu::TextureUsages::COPY_SRC
             | wgpu::TextureUsages::COPY_DST
@@ -2680,7 +2705,15 @@ impl GpuBaker {
             let mut pass = gpu::pass(&mut encoder, "bake dilate", &att);
             pass.set_pipeline(&self.dilate);
             pass.set_bind_group(0, group, &[]);
-            pass.draw(0..3, 0..1);
+            for &[x, y] in &uv_tiles {
+                pass.set_scissor_rect(
+                    x,
+                    y,
+                    dilate_tile_size.min(res - x),
+                    dilate_tile_size.min(res - y),
+                );
+                pass.draw(0..3, 0..1);
+            }
         }
 
         // The cage, rasterized at the low poly's UVs and dilated the same way.
@@ -2704,7 +2737,15 @@ impl GpuBaker {
                 let mut pass = gpu::pass(&mut encoder, "bake cage dilate", &att);
                 pass.set_pipeline(&self.dilate);
                 pass.set_bind_group(0, group, &[]);
-                pass.draw(0..3, 0..1);
+                for &[x, y] in &uv_tiles {
+                    pass.set_scissor_rect(
+                        x,
+                        y,
+                        dilate_tile_size.min(res - x),
+                        dilate_tile_size.min(res - y),
+                    );
+                    pass.draw(0..3, 0..1);
+                }
             }
             set
         });
@@ -2826,11 +2867,9 @@ impl GpuBaker {
             });
         }
 
-        let tile_size = if self.is_gl { GL_TILE } else { TILE };
-        let mut tiles: Vec<[u32; 3]> = uv_tile_coordinates(&scene.uv_bounds, res, tile_size)
-            .into_iter()
-            .map(|[x, y]| [x, y, 0])
-            .collect();
+        let tile_size = dilate_tile_size;
+        let uv_occlusion_tiles = uv_tiles.len();
+        let mut tiles: Vec<[u32; 3]> = uv_tiles.iter().map(|&[x, y]| [x, y, 0]).collect();
         // Custom targets must be initialized over the complete image: their
         // exported pixels outside UV islands are deliberately zero.
         let custom_tile = if self.is_gl { GL_CUSTOM_TILE } else { CUSTOM_TILE };
@@ -2862,6 +2901,24 @@ impl GpuBaker {
             next_tile: 0,
             done_tiles: Arc::new(AtomicUsize::new(0)),
             in_flight: Arc::new(AtomicUsize::new(0)),
+            uv_occlusion_tiles,
+            full_grid_tiles,
+            custom_tiles: custom.len() * (res.div_ceil(custom_tile) as usize).pow(2),
+            postprocess_full_frame_dispatches: {
+                let baked = settings.baked_maps();
+                let ao_rays = if settings.bakes(0) || settings.bakes(2) { settings.ao_rays } else { 0 };
+                let mut count = 1 + denoise_passes(ao_rays) as usize + 6 + custom.len() * 4;
+                if baked & 0b110_0010 != 0 {
+                    let mut step = res.next_power_of_two() / 2;
+                    let mut jfa_steps = 0usize;
+                    while step >= 1 {
+                        jfa_steps += 1;
+                        step /= 2;
+                    }
+                    count += 1 + 2 + 1 + jfa_steps + 1;
+                }
+                count
+            },
             report,
         }
     }
