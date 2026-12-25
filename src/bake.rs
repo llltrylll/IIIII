@@ -2600,7 +2600,7 @@ impl GpuBaker {
             b: [
                 if s.bakes(0) || s.bakes(2) { s.ao_rays as f32 } else { 0.0 },
                 s.ao_distance,
-                s.cavity_distance,
+                if s.bakes(2) { s.cavity_distance } else { s.ao_distance },
                 if s.bakes(3) { s.thickness_rays as f32 } else { 0.0 },
             ],
             c: [s.thickness_distance, if s.bakes(4) { s.sky_rays as f32 } else { 0.0 }, s.sky_cone_deg.to_radians().cos(), s.curvature_radius],
