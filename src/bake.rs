@@ -3029,6 +3029,32 @@ pub(crate) mod tests {
     use std::path::Path;
 
     #[test]
+    fn buried_probe_early_out_matches_all_nine_ray_vote_patterns() {
+        const RAYS: u32 = 9;
+        const REQUIRED: u32 = (RAYS * 2).div_ceil(3);
+        for pattern in 0u32..(1 << RAYS) {
+            let expected = pattern.count_ones() >= REQUIRED;
+            let mut back = 0;
+            let mut early = None;
+            for i in 0..RAYS {
+                if pattern & (1 << i) != 0 {
+                    back += 1;
+                }
+                if back >= REQUIRED {
+                    early = Some(true);
+                    break;
+                }
+                let remaining = RAYS - i - 1;
+                if back + remaining < REQUIRED {
+                    early = Some(false);
+                    break;
+                }
+            }
+            assert_eq!(early.unwrap_or(back >= REQUIRED), expected, "ray pattern {pattern:09b}");
+        }
+    }
+
+    #[test]
     fn ray_budget_includes_buried_probe_and_respects_disabled_maps() {
         let mut settings = BakeSettings::default();
         assert_eq!(settings.total_rays_per_texel(), 138);

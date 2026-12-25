@@ -963,6 +963,16 @@ fn buried(o: vec3<f32>, n: vec3<f32>, seed: u32) -> bool {
         if (h.tri != NONE && dot(hit_normal(h, d), d) > 0.0) {
             back += 1u;
         }
+        // The threshold is six of nine. Stop as soon as either outcome is
+        // inevitable; this preserves the exact vote while avoiding needless
+        // BVH traversals for clearly exposed or clearly buried texels.
+        if (back * 3u >= BURY_RAYS * 2u) {
+            return true;
+        }
+        let remaining = BURY_RAYS - i - 1u;
+        if ((back + remaining) * 3u < BURY_RAYS * 2u) {
+            return false;
+        }
     }
     return back * 3u >= BURY_RAYS * 2u;
 }
