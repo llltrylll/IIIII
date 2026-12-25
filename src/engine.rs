@@ -3072,6 +3072,114 @@ impl Engine {
 
     /// Adopts freshly baked maps. Painted fixes and levels are kept, so artists
     /// can re-bake with new settings without losing their corrections.
+    /// Replaces only the Ambient Occlusion channel of the packed first map
+    /// texture. Curvature, cavity, thickness and every other baked map remain
+    /// untouched, as do user-painted map fixes and levels.
+    pub fn replace_ambient_occlusion_map(&mut self, baked: BakedMaps, report: Arc<BakeReport>) -> bool {
+        if !self.has_bake || self.maps[0].format != MAP_FORMATS[0] {
+            return false;
+        }
+
+        let BakedMaps { maps, .. } = baked;
+        let [ao_source, _, _, _, _] = maps;
+        if ao_source.format != MAP_FORMATS[0] {
+            return false;
+        }
+
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        let ao = if ao_source.width != self.res {
+            self.resample(&mut encoder, &ao_source, self.res)
+        } else {
+            ao_source
+        };
+        let merged = self.new_tex(
+            "ambient occlusion map (rebaked)",
+            self.res,
+            self.res,
+            MAP_FORMATS[0],
+            LAYER_USAGE | wgpu::TextureUsages::STORAGE_BINDING,
+        );
+
+        let module = gpu::shader(
+            &self.device,
+            "merge ambient occlusion",
+            include_str!("shaders/merge_ao.wgsl"),
+        );
+        let bgl = self.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("merge ambient occlusion"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::StorageTexture {
+                        access: wgpu::StorageTextureAccess::WriteOnly,
+                        format: MAP_FORMATS[0],
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let layout = gpu::layout(&self.device, &bgl);
+        let pipeline = self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("merge ambient occlusion"),
+            layout: Some(&layout),
+            module: &module,
+            entry_point: Some("cs_merge_ao"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("merge ambient occlusion"),
+            layout: &bgl,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&self.maps[0].view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&ao.view) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&merged.view) },
+            ],
+        });
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("merge ambient occlusion"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &bind_group, &[]);
+            pass.dispatch_workgroups(self.res.div_ceil(8), self.res.div_ceil(8), 1);
+        }
+        self.queue.submit([encoder.finish()]);
+
+        let merged_report = self.bake_report.as_ref()
+            .map(|existing| Arc::new(existing.with_ambient_occlusion_from(&report)))
+            .unwrap_or(report);
+        self.maps[0] = merged;
+        self.maps_version = self.maps_version.wrapping_add(1);
+        self.bake_report = Some(merged_report);
+        self.maps_dirty = true;
+        self.mark_dirty();
+        true
+    }
+
     /// Swaps in only the ID map of a fresh bake (made from vertex colors); every other
     /// baked map stays. Without an earlier bake it is a normal `set_maps`.
     pub fn replace_id_map(&mut self, baked: BakedMaps, report: Arc<BakeReport>) {

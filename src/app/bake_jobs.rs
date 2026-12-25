@@ -39,6 +39,49 @@ fn project_bake_source_plan(
 
 use super::*;
 
+/// Build the AO bake snapshot from geometry currently visible in the viewport.
+/// Hidden texture sets and imported objects are excluded as both UV targets
+/// and occluders; all remaining visible sets can still occlude the active set.
+fn visible_shadow_bake_mesh(
+    source: &crate::mesh::Mesh,
+    hidden_sets: &[bool],
+    hidden_objects: &[bool],
+) -> crate::mesh::Mesh {
+    let mut mesh = source.clone();
+    let triangle_count = mesh.indices.len() / 3;
+    let mut excluded = vec![false; triangle_count];
+
+    for (set_index, set) in mesh.sets.iter().enumerate() {
+        if hidden_sets.get(set_index).copied().unwrap_or(false) {
+            for triangle in set.tris.clone() {
+                if let Some(hidden) = excluded.get_mut(triangle as usize) {
+                    *hidden = true;
+                }
+            }
+        }
+    }
+
+    if mesh.tri_object.len() == triangle_count {
+        for (triangle, object) in mesh.tri_object.iter().enumerate() {
+            if hidden_objects.get(*object as usize).copied().unwrap_or(false) {
+                excluded[triangle] = true;
+            }
+        }
+    }
+
+    for (triangle, hidden) in excluded.into_iter().enumerate() {
+        if hidden {
+            let first = triangle * 3;
+            if let Some(anchor) = mesh.indices.get(first).copied() {
+                if let Some(index) = mesh.indices.get_mut(first + 1) { *index = anchor; }
+                if let Some(index) = mesh.indices.get_mut(first + 2) { *index = anchor; }
+            }
+        }
+    }
+    mesh
+}
+
+
 /// Counts triangles in one Texture Set whose UV triangle has no usable area.
 /// Such faces cannot generate texels in the bake's UV raster pass.
 pub(super) fn degenerate_uv_triangles(mesh: &crate::mesh::Mesh, set: usize) -> (usize, usize) {
@@ -178,6 +221,10 @@ impl PainterApp {
         let settings = self.bake_settings.clone();
         if self.bake_id_only {
             id_only_settings(settings)
+        } else if self.bake_ao_only {
+            settings.maps = 1 << 0;
+            settings.custom.clear();
+            settings
         } else {
             settings
         }
@@ -191,10 +238,38 @@ impl PainterApp {
         }
         self.ensure_valid_full_bake_id_source();
         self.bake_id_only = false;
+        self.bake_ao_only = false;
         self.sets.bake_queue.clear();
         self.bake_batch_settings = Some(self.job_bake_settings());
         self.bake_batch_id_sources = None;
         self.bake_batch_followup_id_sets.clear();
+        self.start_bake_set(self.sets.active, ctx);
+    }
+
+    /// Rebuilds only the active Texture Set's Ambient Occlusion shadow map.
+    /// The completed AO channel is merged into the current packed map texture,
+    /// preserving curvature, cavity, thickness, ID and all painted map fixes.
+    pub(super) fn start_bake_ambient_occlusion(&mut self, ctx: &egui::Context) {
+        if self.bake_job.is_some() {
+            self.status = "A bake is already running; the AO update was not started.".into();
+            return;
+        }
+        if !self.engine.has_bake {
+            self.status = "Run a full mesh-map bake once before recalculating Ambient Occlusion.".into();
+            return;
+        }
+
+        self.ensure_valid_full_bake_id_source();
+        self.bake_id_only = false;
+        self.bake_ao_only = true;
+        self.sets.bake_queue.clear();
+        let mut settings = self.bake_settings.clone();
+        settings.maps = 1 << 0;
+        settings.custom.clear();
+        self.bake_batch_settings = Some(settings);
+        self.bake_batch_id_sources = None;
+        self.bake_batch_followup_id_sets.clear();
+        self.status = "Recalculating Ambient Occlusion shadow map…".into();
         self.start_bake_set(self.sets.active, ctx);
     }
 
@@ -307,6 +382,7 @@ impl PainterApp {
 
         let first = targets[0];
         self.bake_id_only = true;
+        self.bake_ao_only = false;
         let mut queued = std::mem::take(&mut self.deferred_id_rebake_sets);
         for &set in targets.iter().skip(1) {
             queue_deferred_id_rebake(&mut queued, set, false);
@@ -327,6 +403,7 @@ impl PainterApp {
         }
         self.ensure_valid_full_bake_id_source();
         self.bake_id_only = false;
+        self.bake_ao_only = false;
         let active = self.sets.active;
         self.sets.bake_queue = (0..self.mesh.sets.len()).filter(|&k| k != active).collect();
         self.bake_batch_settings = Some(self.job_bake_settings());
@@ -343,6 +420,7 @@ impl PainterApp {
             self.status = "A bake is already running; the saved-source bake was not started.".into();
             return;
         }
+        self.bake_ao_only = false;
         // This batch applies each saved per-set source explicitly. Keep the
         // project's global next-bake preference unchanged during restoration;
         // manual full bakes normalize it when a real job is requested.
@@ -392,6 +470,7 @@ impl PainterApp {
             self.project_settings_serial = self.project_settings_serial.wrapping_add(1);
         }
         self.bake_id_only = true;
+        self.bake_ao_only = false;
         self.sets.bake_queue = std::mem::take(&mut self.deferred_id_rebake_sets);
         self.bake_batch_settings = Some(self.job_bake_settings());
         self.bake_batch_id_sources = Some(self.sets.id_source_preferences.clone());
@@ -408,6 +487,7 @@ impl PainterApp {
         self.bake_batch_id_sources = None;
         self.bake_batch_followup_id_sets.clear();
         self.bake_id_only = false;
+        self.bake_ao_only = false;
         self.start_deferred_id_rebake(ctx);
     }
 
@@ -433,7 +513,11 @@ impl PainterApp {
         }
         let worker_settings = settings.clone();
         let id_only = self.bake_id_only;
-        let mesh = Arc::clone(&self.mesh);
+        let mesh = if self.bake_ao_only {
+            Arc::new(visible_shadow_bake_mesh(&self.mesh, &self.sets.hidden, &self.hidden_objects))
+        } else {
+            Arc::clone(&self.mesh)
+        };
         let (tx, rx) = mpsc::channel();
         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
@@ -458,7 +542,9 @@ impl PainterApp {
             ctx.request_repaint();
         });
         self.bake_job = Some(BakeJob::Preparing { rx, cancel, settings, id_only, set });
-        self.status = if self.mesh.sets.len() > 1 {
+        self.status = if self.bake_ao_only {
+            "Preparing Ambient Occlusion shadow-map update…".into()
+        } else if self.mesh.sets.len() > 1 {
             format!("Preparing bake of {}…", self.mesh.sets[set].name)
         } else {
             "Preparing bake…".into()
@@ -475,13 +561,21 @@ impl PainterApp {
         maps: bake::BakedMaps,
         report: Arc<bake::BakeReport>,
     ) -> bool {
+        let ao_only = self.bake_ao_only;
         {
             let Some(engine) = self.set_engine_mut(set) else { return false };
             if id_only {
                 engine.replace_id_map(maps, report);
+            } else if ao_only {
+                if !engine.replace_ambient_occlusion_map(maps, report) {
+                    return false;
+                }
             } else {
                 engine.set_maps(maps, report);
             }
+        }
+        if ao_only {
+            return true;
         }
         self.sets.baked_id_sources.resize(self.mesh.sets.len(), self.baked_id_source);
         let mut metadata_changed = self.sets.baked_id_sources[set] != id_source;
@@ -528,6 +622,7 @@ impl PainterApp {
             self.bake_batch_settings = None;
             self.bake_batch_id_sources = None;
             self.bake_id_only = false;
+            self.bake_ao_only = false;
             self.start_deferred_id_rebake(ctx);
         }
     }
@@ -545,10 +640,14 @@ impl PainterApp {
                     };
                     match uploaded {
                         Ok((maps, report)) => {
-                            let message = format!(
-                                "Loaded {} cached mesh maps ({}², from {}).",
-                                report.baked.count_ones(), report.resolution, report.source
-                            );
+                            let message = if self.bake_ao_only {
+                                format!("Loaded cached Ambient Occlusion shadow map ({}², from {}).", report.resolution, report.source)
+                            } else {
+                                format!(
+                                    "Loaded {} cached mesh maps ({}², from {}).",
+                                    report.baked.count_ones(), report.resolution, report.source
+                                )
+                            };
                             if self.install_baked_maps(set, id_only, settings.id_source, maps, Arc::new(report)) {
                                 self.status = message;
                                 self.bake_next(ctx);
@@ -645,9 +744,12 @@ impl PainterApp {
                             self.bake_cache_writes.push(pending);
                             ctx.request_repaint();
                         }
+                        let ao_only = self.bake_ao_only;
                         if self.install_baked_maps(set, id_only, settings.id_source, maps, report) {
                             self.status = if id_only {
                                 "Baked the ID map from the vertex colors.".into()
+                            } else if ao_only {
+                                "Rebaked the Ambient Occlusion shadow map; other mesh maps were preserved.".into()
                             } else {
                                 message
                             };
