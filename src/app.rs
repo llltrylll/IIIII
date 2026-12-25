@@ -5393,7 +5393,7 @@ impl PainterApp {
             labeled(ui, "Sky rays", |ui| ui.add(egui::Slider::new(&mut s.sky_rays, 0..=256)));
             ui.label(
                 egui::RichText::new(format!(
-                    "{} rays per texel · {:.0}M rays at {}²",
+                    "up to {} rays per texel · {:.0}M ray budget at {}²",
                     s.total_rays_per_texel(),
                     s.total_rays_per_texel() as f64 * (self.engine.res as f64).powi(2) / 1e6,
                     self.engine.res

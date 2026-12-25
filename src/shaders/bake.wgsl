@@ -907,7 +907,10 @@ fn cs_occlusion(@builtin(global_invocation_id) gid: vec3<u32>) {
     // hitting anything within the AO distance and read open. Those texels
     // are hidden, yet bilinear filtering and the denoiser would carry their
     // white onto the visible contact line, which should be the darkest spot.
-    if (ao_n > 0u && buried(p + gs * bias, n, seed)) {
+    // The buried probe only forces AO/cavity to zero. If both accumulators
+    // are already zero, its result cannot change either map, so avoid the
+    // extra nine BVH rays on that texel.
+    if (ao_n > 0u && (open > 0.0 || cav_open > 0.0) && buried(p + gs * bias, n, seed)) {
         ao = 0.0;
         cavity = 0.0;
     }

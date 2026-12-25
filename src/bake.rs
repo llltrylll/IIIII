@@ -291,6 +291,10 @@ pub const ALL_MAPS: u32 = (1 << 13) - 1;
 /// ambient occlusion, curvature, cavity, thickness, sky exposure, edge and
 /// crease distance.
 pub const OPTIONAL_MAPS: [usize; 7] = [0, 1, 2, 3, 4, 5, 6];
+
+/// Maximum extra BVH rays used by the buried-surface check when AO or cavity
+/// is enabled. Some texels skip this check when its result cannot change either map.
+const BURIED_TEST_RAYS_PER_TEXEL: u32 = 9;
 /// Map bits always baked.
 const ALWAYS_MAPS: u32 = ALL_MAPS & !0b111_1111;
 
@@ -510,16 +514,28 @@ impl BakeSettings {
         }
     }
 
+    /// Worst-case ray budget per texel. The buried-surface probe is included
+    /// whenever AO or cavity is enabled; it can be skipped on texels where both
+    /// outputs are already zero. Optional maps disabled by the user contribute
+    /// no rays.
     pub fn total_rays_per_texel(&self) -> u32 {
         // A low-poly-only bake traces a single projection ray per texel.
         let projection = if self.high_poly.is_some() { self.aa * self.aa } else { 1 };
+        // AO and cavity share one direction set and the optional buried probe.
+        let ao_cavity = if self.bakes(0) || self.bakes(2) {
+            self.ao_rays + BURIED_TEST_RAYS_PER_TEXEL
+        } else {
+            0
+        };
+        let thickness = if self.bakes(3) { self.thickness_rays } else { 0 };
+        let sky = if self.bakes(4) { self.sky_rays } else { 0 };
         // A flow walk traces about two rays per step.
         let custom: u32 = self
             .baked_custom()
             .iter()
             .map(|c| self.custom_rays(c.kind) * if c.kind == CustomKind::Flow { 64 } else { 1 })
             .sum();
-        projection + self.ao_rays + self.thickness_rays + self.sky_rays + custom
+        projection + ao_cavity + thickness + sky + custom
     }
 }
 
@@ -3011,6 +3027,21 @@ pub(crate) mod tests {
     use crate::mesh::Primitive;
     use glam::Vec2;
     use std::path::Path;
+
+    #[test]
+    fn ray_budget_includes_buried_probe_and_respects_disabled_maps() {
+        let mut settings = BakeSettings::default();
+        assert_eq!(settings.total_rays_per_texel(), 138);
+
+        settings.maps &= !((1 << 0) | (1 << 2));
+        assert_eq!(settings.total_rays_per_texel(), 65);
+
+        settings.maps &= !(1 << 3);
+        assert_eq!(settings.total_rays_per_texel(), 33);
+
+        settings.maps &= !(1 << 4);
+        assert_eq!(settings.total_rays_per_texel(), 1);
+    }
 
     #[test]
     fn compact_triangle_bevel_storage_preserves_edge_order() {
