@@ -4,7 +4,7 @@ use eframe::egui;
 use egui::{Color32, Id, LayerId, Order, Rect, Stroke, pos2, vec2};
 use std::time::Duration;
 
-pub(super) const TUTORIAL_VERSION: u32 = 3;
+pub(super) const TUTORIAL_VERSION: u32 = 4;
 const BASTION_PORTRAIT: &[u8] =
     include_bytes!("../../assets/tutorial/bastion/bastion_portrait.png");
 
@@ -109,7 +109,7 @@ impl PainterApp {
 
         let painter = ctx.layer_painter(LayerId::new(
             Order::Foreground,
-            Id::unique("bastion_tutorial_dim"),
+            Id::new("bastion_tutorial_dim"),
         ));
         let dim = Color32::from_black_alpha(150);
 
@@ -169,7 +169,7 @@ impl PainterApp {
         }
 
         let step_info = &STEPS[step];
-        egui::Area::new(Id::unique("bastion_first_run_comic"))
+        egui::Area::new(Id::new("bastion_first_run_comic"))
             .order(Order::Foreground)
             .fixed_pos(bubble_pos)
             .show(ctx, |ui| {

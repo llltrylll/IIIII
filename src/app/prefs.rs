@@ -352,6 +352,10 @@ fn resolution_combo(ui: &mut egui::Ui, id: &str, v: &mut u32) {
     });
 }
 
+pub(super) fn startup_welcome_visible(show_welcome_preference: bool, first_run_tutorial_open: bool) -> bool {
+    show_welcome_preference || first_run_tutorial_open
+}
+
 impl PainterApp {
     pub(super) fn preferences_window(&mut self, ctx: &egui::Context) {
         let mut open = self.prefs_ui.open;
@@ -572,7 +576,7 @@ impl PainterApp {
     /// Startup: preferences that only take effect on a fresh app.
     pub(super) fn apply_startup_preferences(&mut self, ctx: &egui::Context) {
         let p = self.prefs.clone();
-        self.show_welcome = p.show_welcome;
+        self.show_welcome = startup_welcome_visible(p.show_welcome, self.first_run_tutorial_open);
         ctx.set_zoom_factor(p.ui_scale);
         self.shelf.icon_size = p.shelf_icon_size;
         self.cam.fov_y = p.fov_deg.to_radians();
@@ -597,6 +601,14 @@ impl PainterApp {
 
 #[cfg(test)]
 mod swatch_tests{
+use super::*;
+#[test]
+fn first_run_tutorial_keeps_welcome_visible_when_preference_is_disabled() {
+    assert!(startup_welcome_visible(false, true));
+    assert!(startup_welcome_visible(true, false));
+    assert!(!startup_welcome_visible(false, false));
+}
+
 use super::*;
 #[test]fn swatches_round_trip(){let p=Preferences{swatches:vec![[255,0,0],[10,20,30]],..Preferences::default()};assert_eq!(Preferences::from_json(&p.to_json()).swatches,p.swatches);}
 #[test]fn malformed_swatches_skip(){let v=json!({"swatches":[[1,2,3],[1,2],"red",[300,0,0],null]});assert_eq!(Preferences::from_json(&v).swatches,vec![[1,2,3],[255,0,0]]);}

@@ -2600,7 +2600,7 @@ impl PainterApp {
         };
 
         let first_run_tutorial_open = prefs.tutorial_version < tutorial::TUTORIAL_VERSION;
-        let show_welcome = prefs.show_welcome || first_run_tutorial_open;
+        let show_welcome = prefs::startup_welcome_visible(prefs.show_welcome, first_run_tutorial_open);
         let mut app = PainterApp {
             rs,
             mesh,
