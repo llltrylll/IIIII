@@ -2038,7 +2038,7 @@ const TILE: u32 = 256;
 /// batches without serializing the entire bake behind 64² dispatches.
 const GL_TILE: u32 = 128;
 const GL_MAX_IN_FLIGHT: usize = 2;
-const GL_MAX_TILES_PER_PUMP: usize = 1;
+const GL_MAX_TILES_PER_PUMP: usize = 2;
 const CUSTOM_TILE: u32 = 128;
 const GL_CUSTOM_TILE: u32 = 64;
 const MAX_IN_FLIGHT: usize = 3;
