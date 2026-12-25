@@ -208,10 +208,54 @@ impl PainterApp {
 
             section(ui, "Lighting");
             ui.label(
-                egui::RichText::new("Rebakes only the Ambient Occlusion (AO) map for the active Texture Set, using visible Texture Sets and mesh objects. Other baked maps and painted map fixes are preserved.")
+                egui::RichText::new("Rebakes AO for every visible Texture Set that already has a full bake. All visible mesh objects and sets can cast occlusion; other baked maps and painted fixes are preserved.")
                     .small()
                     .color(theme::TEXT_DIM),
             );
+            let uv_issues = self.mesh.sets.iter().enumerate().filter_map(|(index, set)| {
+                if self.sets.hidden.get(index).copied().unwrap_or(false) {
+                    return None;
+                }
+                let (degenerate, total) = bake_jobs::degenerate_uv_triangles(&self.mesh, index);
+                (degenerate > 0).then(|| format!("{}: {}/{} faces", set.name, degenerate, total))
+            }).collect::<Vec<_>>();
+            if !uv_issues.is_empty() {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "UV warning — zero-area UV faces cannot receive AO texels: {}. Unwrap or repack these sets; recalculating AO cannot repair their UVs.",
+                        uv_issues.join("; ")
+                    ))
+                    .small()
+                    .color(Color32::from_rgb(245, 180, 65)),
+                );
+            }
+            let unbaked_visible = {
+                let engines = self.set_engines();
+                engines.iter().enumerate().filter_map(|(index, engine)| {
+                    (!self.sets.hidden.get(index).copied().unwrap_or(false) && !engine.has_bake)
+                        .then(|| self.mesh.sets.get(index).map(|set| (index, set.name.clone())))
+                        .flatten()
+                }).collect::<Vec<_>>()
+            };
+            if !unbaked_visible.is_empty() {
+                let active_needs_bake = unbaked_visible.iter().any(|(index, _)| *index == self.sets.active);
+                let other_count = unbaked_visible.len() - usize::from(active_needs_bake);
+                let message = if active_needs_bake {
+                    format!(
+                        "The active set will get its initial full bake first; {other_count} other visible set(s) without a bake are skipped until initialized."
+                    )
+                } else {
+                    format!(
+                        "{} visible set(s) without a previous full bake are skipped until initialized.",
+                        unbaked_visible.len()
+                    )
+                };
+                ui.label(
+                    egui::RichText::new(message)
+                        .small()
+                        .color(Color32::from_rgb(245, 180, 65)),
+                );
+            }
             let shadow_button = if self.pending_shadow_recalculation {
                 "Shadow recalculation queued"
             } else if self.bake_job.is_some() {
@@ -220,15 +264,17 @@ impl PainterApp {
                 "Recalculate shadows"
             };
             if ui.button(shadow_button)
-                .on_hover_text("Rebake only AO from visible geometry. On a Texture Set without a previous bake, this initializes AO only. Clicking during another bake queues the request.")
+                .on_hover_text("Rebake AO for all visible Texture Sets that already have mesh maps. Hidden sets and objects are excluded as targets and occluders. Clicking during another bake queues the request.")
                 .clicked()
                 && !self.pending_shadow_recalculation
             {
                 self.start_recalculate_shadows(ui.ctx());
             }
-            if !self.engine.has_bake {
+            if !self.engine.has_bake
+                && !self.sets.hidden.get(self.sets.active).copied().unwrap_or(false)
+            {
                 ui.label(
-                    egui::RichText::new("No previous bake exists. This click creates only the AO map from visible geometry; other mesh maps remain neutral until a full bake.")
+                    egui::RichText::new("The active set has no previous full bake. The first click creates its mesh maps, then recalculates AO across visible baked sets.")
                         .small()
                         .color(theme::TEXT_DIM),
                 );
