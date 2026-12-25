@@ -518,6 +518,13 @@ impl BakeSettings {
     /// whenever AO or cavity is enabled; it can be skipped on texels where both
     /// outputs are already zero. Optional maps disabled by the user contribute
     /// no rays.
+    /// Distance at which the AO/cavity visibility query can stop after its
+    /// first accepted hit. Without Cavity, AO only needs to know that any
+    /// hit occurred within the AO search range.
+    fn occlusion_early_hit_distance(&self) -> f32 {
+        if self.bakes(2) { self.cavity_distance } else { self.ao_distance }
+    }
+
     pub fn total_rays_per_texel(&self) -> u32 {
         // A low-poly-only bake traces a single projection ray per texel.
         let projection = if self.high_poly.is_some() { self.aa * self.aa } else { 1 };
@@ -2600,7 +2607,7 @@ impl GpuBaker {
             b: [
                 if s.bakes(0) || s.bakes(2) { s.ao_rays as f32 } else { 0.0 },
                 s.ao_distance,
-                if s.bakes(2) { s.cavity_distance } else { s.ao_distance },
+                s.occlusion_early_hit_distance(),
                 if s.bakes(3) { s.thickness_rays as f32 } else { 0.0 },
             ],
             c: [s.thickness_distance, if s.bakes(4) { s.sky_rays as f32 } else { 0.0 }, s.sky_cone_deg.to_radians().cos(), s.curvature_radius],
@@ -3052,6 +3059,14 @@ pub(crate) mod tests {
             }
             assert_eq!(early.unwrap_or(back >= REQUIRED), expected, "ray pattern {pattern:09b}");
         }
+    }
+
+    #[test]
+    fn ao_only_uses_ao_range_for_early_hit_cutoff() {
+        let mut settings = BakeSettings::default();
+        assert_eq!(settings.occlusion_early_hit_distance(), settings.cavity_distance);
+        settings.maps &= !(1 << 2);
+        assert_eq!(settings.occlusion_early_hit_distance(), settings.ao_distance);
     }
 
     #[test]

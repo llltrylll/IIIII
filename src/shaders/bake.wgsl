@@ -885,9 +885,9 @@ fn cs_occlusion(@builtin(global_invocation_id) gid: vec3<u32>) {
     var open = 0.0;
     var cav_open = 0.0;
     var bent = vec3<f32>(0.0);
-    // A hit within cavity distance is already sufficient to close both AO
-    // and cavity for this ray; do not traverse farther looking for a nearer
-    // hit when its exact distance cannot change either output.
+    // A hit within the active cutoff is sufficient to close the requested
+    // visibility map(s) for this ray. When Cavity is disabled the host sets
+    // this to AO distance, so any in-range hit is enough for AO.
     early_hit_distance = u.b.z;
     for (var i = 0u; i < ao_n; i++) {
         let r = hammersley(i, ao_n, shift_ao);
