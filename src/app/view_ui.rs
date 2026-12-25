@@ -919,7 +919,7 @@ impl PainterApp {
         let guide_view = (kind == ViewKind::V3d && self.layout != Layout::View2d)
             || (kind == ViewKind::V2d && self.layout == Layout::View2d);
         if self.workspace == Workspace::Paint && self.quick_tutorial_open && guide_view {
-            egui::Area::new(egui::Id::new("quick_tutorial_overlay"))
+            egui::Area::new(egui::Id::unique("quick_tutorial_overlay"))
                 .order(egui::Order::Foreground)
                 .fixed_pos(rect.min + vec2(10.0, 30.0))
                 .constrain(true)
