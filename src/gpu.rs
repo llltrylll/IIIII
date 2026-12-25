@@ -648,6 +648,7 @@ mod shader_tests {
         validate("apply", include_str!("shaders/apply.wgsl"));
         validate("maps resolve", include_str!("shaders/maps_resolve.wgsl"));
         validate("stamp", include_str!("shaders/stamp.wgsl"));
+        validate("Ambient Occlusion merge", include_str!("shaders/merge_ao.wgsl"));
     }
 }
 
