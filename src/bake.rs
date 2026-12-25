@@ -2182,6 +2182,10 @@ impl BakeRun {
     pub fn resolution(&self) -> u32 {
         self.res
     }
+
+    pub fn dilation_passes(&self) -> u32 {
+        DILATE
+    }
 }
 
 impl GpuBaker {
