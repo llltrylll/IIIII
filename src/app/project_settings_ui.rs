@@ -208,33 +208,26 @@ impl PainterApp {
 
             section(ui, "Lighting");
             ui.label(
-                egui::RichText::new("Shadows update automatically when the light, model or visible parts change. This action redraws the map and switches to a direct visibility view: black is shadowed, white is lit.")
+                egui::RichText::new("Shadows update automatically when the light, model or visible parts change. Use this to force a fresh directional shadow-map render without changing the current viewport mode. This is not a mesh-map bake.")
                     .small()
                     .color(theme::TEXT_DIM),
             );
-            if ui.add_enabled(self.view.key.on, egui::Button::new("Rebuild and inspect shadows")).clicked() {
-                self.view.mode = ViewMode::ShadowVisibility;
+            if ui.add_enabled(self.view.key.on, egui::Button::new("Recalculate shadows")).clicked() {
                 self.views.request_shadow_recalculation();
                 self.shadow_recalculation_feedback_pending = true;
                 self.shadow_recalculation_completed = false;
-                self.status = "Shadow map rebuild requested; displaying the direct visibility factor when ready.".into();
-                ui.ctx().request_repaint();
-            }
-            if self.view.mode == ViewMode::ShadowVisibility
-                && ui.small_button("Return to Material view").clicked()
-            {
-                self.view.mode = ViewMode::Material;
+                self.status = "Directional shadow-map recalculation requested.".into();
                 ui.ctx().request_repaint();
             }
             if self.views.shadow_recalculation_pending() {
                 ui.label(
-                    egui::RichText::new("Redraw pending: waiting for the 3D viewport GPU pass.")
+                    egui::RichText::new("Recalculation queued: waiting for the 3D viewport GPU pass.")
                         .small()
                         .color(theme::ACCENT),
                 );
             } else if self.shadow_recalculation_completed {
                 ui.label(
-                    egui::RichText::new("Shadow map redrawn; direct visibility factor displayed.")
+                    egui::RichText::new("Directional shadow map recalculated.")
                         .small()
                         .color(theme::ACCENT),
                 );
