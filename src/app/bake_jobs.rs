@@ -278,7 +278,8 @@ impl PainterApp {
     /// only AO and merge it into the existing packed map texture.
     pub(super) fn start_recalculate_shadows(&mut self, ctx: &egui::Context) {
         if self.bake_job.is_some() {
-            self.status = "A bake is already running; the shadow update was not started.".into();
+            self.pending_shadow_recalculation = true;
+            self.status = "Shadow recalculation queued; it will start when the current bake batch finishes.".into();
             return;
         }
 
@@ -509,6 +510,7 @@ impl PainterApp {
         self.bake_batch_followup_id_sets.clear();
         self.bake_id_only = false;
         self.bake_ao_only = false;
+        self.pending_shadow_recalculation = false;
         self.start_deferred_id_rebake(ctx);
     }
 
@@ -639,6 +641,14 @@ impl PainterApp {
             self.bake_batch_id_sources = Some(vec![IdSource::VertexColors; self.mesh.sets.len()]);
             self.sets.bake_queue = std::mem::take(&mut self.bake_batch_followup_id_sets);
             self.start_bake_set(set, ctx);
+        } else if self.pending_shadow_recalculation {
+            self.pending_shadow_recalculation = false;
+            self.bake_batch_settings = None;
+            self.bake_batch_id_sources = None;
+            self.bake_batch_followup_id_sets.clear();
+            self.bake_id_only = false;
+            self.bake_ao_only = false;
+            self.start_recalculate_shadows(ctx);
         } else {
             self.bake_batch_settings = None;
             self.bake_batch_id_sources = None;
