@@ -366,7 +366,7 @@ fn directional_key_light_casts_a_visible_shadow() {
     // Compare two points on the same receiver plane: one inside the cube's
     // projected shadow and one outside it. A map full of valid depth values
     // is not sufficient; the shadow must actually darken the rendered model.
-    let project_sample = |point: Vec3| {
+    let project_luminance = |pixels: &[u8], point: Vec3| {
         let clip = cam.view_proj(size[0] as f32 / size[1] as f32) * point.extend(1.0);
         assert!(clip.w > 0.0, "receiver sample must be in front of the camera");
         let ndc = clip.truncate() / clip.w;
@@ -379,9 +379,9 @@ fn directional_key_light_casts_a_visible_shadow() {
                 let px = (x + ox).clamp(0, size[0] as i32 - 1) as usize;
                 let py = (y + oy).clamp(0, size[1] as i32 - 1) as usize;
                 let offset = (py * size[0] as usize + px) * 4;
-                sum += f32::from(lit[offset]) * 0.2126
-                    + f32::from(lit[offset + 1]) * 0.7152
-                    + f32::from(lit[offset + 2]) * 0.0722;
+                sum += f32::from(pixels[offset]) * 0.2126
+                    + f32::from(pixels[offset + 1]) * 0.7152
+                    + f32::from(pixels[offset + 2]) * 0.0722;
                 count += 1;
             }
         }
@@ -389,8 +389,10 @@ fn directional_key_light_casts_a_visible_shadow() {
     };
     // The 45 degree light from +Z lays the box's shadow one unit toward the
     // camera; two units to the side the same floor stays lit.
-    let shadow_receiver = project_sample(normalized(Vec3::new(0.0, 0.0, -1.0)));
-    let lit_receiver = project_sample(normalized(Vec3::new(2.0, 0.0, -1.0)));
+    let shadow_point = normalized(Vec3::new(0.0, 0.0, -1.0));
+    let lit_point = normalized(Vec3::new(2.0, 0.0, -1.0));
+    let shadow_receiver = project_luminance(&lit, shadow_point);
+    let lit_receiver = project_luminance(&lit, lit_point);
     println!(
         "  {backend} shadow receiver luminance: shadowed={shadow_receiver:.2}, lit={lit_receiver:.2}"
     );
@@ -399,6 +401,26 @@ fn directional_key_light_casts_a_visible_shadow() {
         "directional shadow must visibly darken the receiver: shadowed={shadow_receiver:.2}, lit={lit_receiver:.2}"
     );
 
+    // The dedicated viewport diagnostic must expose the same factor that the
+    // Material shader consumes, rather than merely proving the shadow pass ran.
+    settings.mode = ViewMode::ShadowVisibility;
+    views.render_3d(&rs, size, &[&engine], &env, &gpu_mesh, &cam, &settings, None);
+    let visibility = read_texture(&rs.device, &rs.queue, views.view3d.image());
+    image::save_buffer(
+        format!("target/bake_test/key_shadow_visibility_{backend}.png"),
+        &visibility, size[0], size[1], image::ExtendedColorType::Rgba8,
+    ).unwrap();
+    let shadow_factor = project_luminance(&visibility, shadow_point);
+    let lit_factor = project_luminance(&visibility, lit_point);
+    println!(
+        "  {backend} shadow visibility factor: shadowed={shadow_factor:.3}, lit={lit_factor:.3}"
+    );
+    assert!(
+        lit_factor > 0.75 && shadow_factor < 0.35,
+        "shadow visibility mode must show the actual shadow factor: shadowed={shadow_factor:.3}, lit={lit_factor:.3}"
+    );
+
+    settings.mode = ViewMode::Material;
     settings.key.on = false;
     views.render_3d(&rs, size, &[&engine], &env, &gpu_mesh, &cam, &settings, None);
     let unlit = read_texture(&rs.device, &rs.queue, views.view3d.image());
