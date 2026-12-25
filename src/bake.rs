@@ -1419,7 +1419,7 @@ pub fn prepare_cancellable(
             - (coords[1][1] - coords[0][1]) * (coords[2][0] - coords[0][0]);
         // Match the UV diagnostics: zero-area faces cannot contribute raster
         // texels, and must not keep otherwise empty ray tiles alive.
-        if !twice_area.is_finite() || twice_area.abs() <= 1e-12 {
+        if twice_area.is_finite() && twice_area.abs() <= 1e-12 {
             continue;
         }
         let min_u = coords.iter().map(|uv| uv[0]).fold(f32::INFINITY, f32::min);
