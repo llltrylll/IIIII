@@ -1,6 +1,5 @@
 name: Portable Windows RAR
 
-# The Bastion render script is a packaging input; changes must rebuild the RAR.
 on:
   # Changes to packaging or launcher code intentionally trigger a fresh portable build.
   push:
@@ -13,11 +12,10 @@ on:
       - "build.rs"
       - "scripts/package.ps1"
       - "scripts/windows-launcher.cs"
-      - "scripts/render_bastion_tutorial.py"
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   portable-windows:
@@ -26,48 +24,6 @@ jobs:
     steps:
       - name: Check out this fork branch
         uses: actions/checkout@v5
-
-      - name: Set up Python for tutorial asset generation
-        uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
-
-      - name: Render Bastion's actual Blockbench animation poses
-        shell: pwsh
-        run: |
-          python -m pip install --disable-pip-version-check "Pillow>=10,<13"
-          python scripts/render_bastion_tutorial.py
-
-      - name: Upload rendered Bastion pose previews
-        uses: actions/upload-artifact@v7
-        with:
-          name: Bastion-Tutorial-Poses-Preview
-          path: |
-            assets/tutorial/generated/*.png
-            assets/tutorial/bastion/bastion_v13.bbmodel
-            scripts/render_bastion_tutorial.py
-          if-no-files-found: error
-          retention-days: 7
-
-      - name: Preserve generated Bastion poses in this branch
-        shell: pwsh
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add assets/tutorial/generated
-          git diff --cached --quiet
-          if ($LASTEXITCODE -ne 0) {
-            git commit -m "assets(tutorial): add rendered Bastion comic poses"
-            if ($LASTEXITCODE -ne 0) { throw "Could not commit generated tutorial poses" }
-            git fetch origin $env:GITHUB_REF_NAME
-            if ($LASTEXITCODE -ne 0) { throw "Could not fetch the latest branch head" }
-            git rebase "origin/$env:GITHUB_REF_NAME"
-            if ($LASTEXITCODE -ne 0) { throw "Could not rebase generated poses onto the latest branch head" }
-            git push origin "HEAD:$env:GITHUB_REF_NAME"
-            if ($LASTEXITCODE -ne 0) { throw "Could not push generated tutorial poses" }
-          } else {
-            Write-Host "Bastion tutorial poses are already up to date."
-          }
 
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@stable

@@ -739,9 +739,6 @@ impl PainterApp {
             }
         }
 
-        if kind == ViewKind::V3d && self.first_run_tutorial_open {
-            self.tutorial_view_target = Some(rect);
-        }
         let painter = ui.painter_at(rect);
         let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
         let id = match kind {

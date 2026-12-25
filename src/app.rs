@@ -1016,8 +1016,7 @@ pub struct PainterApp {
     tutorial_tool_target: Option<Rect>,
     tutorial_size_target: Option<Rect>,
     tutorial_opacity_target: Option<Rect>,
-    tutorial_view_target: Option<Rect>,
-    tutorial_images: [Option<egui::TextureHandle>; 4],
+    tutorial_image: Option<egui::TextureHandle>,
     show_about: bool,
     /// The welcome window (startup, or Help → Welcome).
     show_welcome: bool,
@@ -2680,8 +2679,7 @@ impl PainterApp {
             tutorial_tool_target: None,
             tutorial_size_target: None,
             tutorial_opacity_target: None,
-            tutorial_view_target: None,
-            tutorial_images: std::array::from_fn(|_| None),
+            tutorial_image: None,
             show_about: false,
             show_welcome: false,
             welcome_tex: None,
@@ -6422,7 +6420,6 @@ impl eframe::App for PainterApp {
         self.tutorial_tool_target = None;
         self.tutorial_size_target = None;
         self.tutorial_opacity_target = None;
-        self.tutorial_view_target = None;
         self.frame_interval_ms = ctx.input(|i| i.stable_dt.max(0.0) * 1000.0);
         self.ppp = ctx.pixels_per_point();
         {

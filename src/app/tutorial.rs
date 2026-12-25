@@ -1,15 +1,11 @@
-//! First-run, skippable comic tutorial featuring pre-rendered Blockbench poses.
+//! Minimal first-run comic tutorial. Bastion is a static 2D portrait.
 use super::{PainterApp, Workspace};
 use eframe::egui;
 use egui::{Color32, Id, LayerId, Order, Rect, Stroke, pos2, vec2};
 use std::time::Duration;
 
-const SPRITES: [&[u8]; 4] = [
-    include_bytes!("../../assets/tutorial/generated/bastion_idle.png"),
-    include_bytes!("../../assets/tutorial/generated/bastion_happy.png"),
-    include_bytes!("../../assets/tutorial/generated/bastion_surprised.png"),
-    include_bytes!("../../assets/tutorial/generated/bastion_annoyed.png"),
-];
+const BASTION_PORTRAIT: &[u8] =
+    include_bytes!("../../assets/tutorial/bastion/bastion_portrait.png");
 
 const GOLD: Color32 = Color32::from_rgb(255, 196, 76);
 const CYAN: Color32 = Color32::from_rgb(88, 205, 255);
@@ -21,26 +17,21 @@ struct TutorialStep {
     aside: &'static str,
 }
 
-const STEPS: [TutorialStep; 4] = [
+const STEPS: [TutorialStep; 3] = [
     TutorialStep {
-        title: "ENTRADA EM SERVIÇO",
-        text: "Eu sou Bastion. Vou mostrar o essencial para você começar a pintar. Sem palestra, sem contrato de 40 páginas.",
-        aside: "Se algo explodir, provavelmente foi uma configuração. Provavelmente.",
+        title: "E AÍ. SOU BASTION.",
+        text: "Vou te mostrar o básico para começar a pintar. Sem manual de 200 páginas.",
+        aside: "Prometo não julgar sua primeira pintura. Muito.",
     },
     TutorialStep {
         title: "ESCOLHA A FERRAMENTA",
-        text: "A barra vertical à esquerda guarda o Pincel e a Borracha. Use 1 para pintar e 2 para apagar.",
-        aside: "Apagar é fácil. Explicar depois por que apagou tudo é que costuma dar trabalho.",
+        text: "Na barra à esquerda: aperte 1 para usar o Pincel e 2 para usar a Borracha.",
+        aside: "Apagar é fácil. Explicar depois é outra história.",
     },
     TutorialStep {
         title: "CONTROLE O PINCEL",
-        text: "Os controles de tamanho e opacidade ficam na barra superior. No próprio viewport: X + botão direito ajusta o tamanho; Z + botão direito ajusta a opacidade.",
-        aside: "Arraste na horizontal. Não precisa fazer um ritual em volta do mouse.",
-    },
-    TutorialStep {
-        title: "AGORA É COM VOCÊ",
-        text: "Segure o botão esquerdo e arraste sobre o modelo ou a UV para pintar. Botão direito orbita a câmera; botão do meio move a vista.",
-        aside: "Pronto. Você já sabe o suficiente para causar danos estéticos controlados.",
+        text: "X + botão direito muda o tamanho. Z + botão direito muda a opacidade. Depois, clique e arraste sobre o modelo ou a UV.",
+        aside: "Pronto. Pode fazer arte. Ou chamar de arte depois.",
     },
 ];
 
@@ -61,20 +52,16 @@ impl PainterApp {
             return;
         }
 
-        // Load the four small cutouts once. All model pose work was done at
-        // package time; this path only uploads static images to egui.
-        for (index, bytes) in SPRITES.iter().enumerate() {
-            if self.tutorial_images[index].is_none() {
-                if let Ok(image) = image::load_from_memory(bytes) {
-                    let rgba = image.into_rgba8();
-                    let size = [rgba.width() as usize, rgba.height() as usize];
-                    let pixels = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
-                    self.tutorial_images[index] = Some(ctx.load_texture(
-                        format!("bastion tutorial pose {index}"),
-                        pixels,
-                        egui::TextureOptions::LINEAR,
-                    ));
-                }
+        if self.tutorial_image.is_none() {
+            if let Ok(image) = image::load_from_memory(BASTION_PORTRAIT) {
+                let rgba = image.into_rgba8();
+                let size = [rgba.width() as usize, rgba.height() as usize];
+                let pixels = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+                self.tutorial_image = Some(ctx.load_texture(
+                    "bastion tutorial portrait",
+                    pixels,
+                    egui::TextureOptions::LINEAR,
+                ));
             }
         }
 
@@ -87,70 +74,62 @@ impl PainterApp {
                 (Some(a), None) | (None, Some(a)) => Some(a),
                 _ => None,
             },
-            3 => self.tutorial_view_target,
             _ => None,
         }
-        .map(|r| r.expand(7.0).intersect(screen));
+        .map(|r| r.expand(6.0).intersect(screen));
 
-        let painter = ctx.layer_painter(LayerId::new(Order::Foreground, Id::unique("bastion_tutorial_dim")));
-        let dim = Color32::from_black_alpha(174);
+        let painter = ctx.layer_painter(LayerId::new(
+            Order::Foreground,
+            Id::unique("bastion_tutorial_dim"),
+        ));
+        let dim = Color32::from_black_alpha(150);
+
         if let Some(target) = target.filter(|r| r.is_positive()) {
-            // Four rectangles make a real transparent cut-out around the
-            // control being explained, without covering the control itself.
             let top = Rect::from_min_max(screen.min, pos2(screen.right(), target.top()));
             let bottom = Rect::from_min_max(pos2(screen.left(), target.bottom()), screen.max);
-            let left = Rect::from_min_max(pos2(screen.left(), target.top()), pos2(target.left(), target.bottom()));
-            let right = Rect::from_min_max(pos2(target.right(), target.top()), pos2(screen.right(), target.bottom()));
+            let left = Rect::from_min_max(
+                pos2(screen.left(), target.top()),
+                pos2(target.left(), target.bottom()),
+            );
+            let right = Rect::from_min_max(
+                pos2(target.right(), target.top()),
+                pos2(screen.right(), target.bottom()),
+            );
             for rect in [top, bottom, left, right] {
                 if rect.is_positive() {
                     painter.rect_filled(rect, 0.0, dim);
                 }
             }
-            let pulse = 2.2 + (ctx.input(|i| i.time) as f32 * 4.2).sin().abs() * 1.4;
             painter.rect_stroke(
                 target,
-                9.0,
-                Stroke::new(pulse, GOLD),
-                egui::StrokeKind::Outside,
-            );
-            painter.rect_stroke(
-                target.expand(4.0),
-                12.0,
-                Stroke::new(1.0, Color32::from_rgba_unmultiplied(88, 205, 255, 155)),
+                7.0,
+                Stroke::new(2.5, GOLD),
                 egui::StrokeKind::Outside,
             );
         } else {
             painter.rect_filled(screen, 0.0, dim);
         }
 
-        let width = (screen.width() - 28.0).clamp(300.0, 570.0);
-        let height = 226.0;
+        let width = (screen.width() - 28.0).clamp(300.0, 520.0);
+        let height = 204.0;
         let bubble_pos = if step == 0 {
             screen.center() - vec2(width * 0.5, height * 0.5)
         } else {
             pos2(
-                (screen.right() - width - 18.0).max(screen.left() + 12.0),
-                (screen.bottom() - height - 18.0).max(screen.top() + 12.0),
+                (screen.right() - width - 16.0).max(screen.left() + 10.0),
+                (screen.bottom() - height - 16.0).max(screen.top() + 10.0),
             )
         };
         let bubble_rect = Rect::from_min_size(bubble_pos, vec2(width, height));
 
         if let Some(target) = target {
-            let target_center = target.center();
-            let mut from = bubble_rect.center();
-            if target_center.x < bubble_rect.center().x {
-                from.x = bubble_rect.left();
-            } else {
-                from.x = bubble_rect.right();
-            }
-            if target_center.y < bubble_rect.top() {
-                from.y = bubble_rect.top() + 36.0;
-            } else if target_center.y > bubble_rect.bottom() {
-                from.y = bubble_rect.bottom() - 36.0;
-            }
-            painter.line_segment([from, target_center], Stroke::new(3.0, GOLD));
-            painter.circle_filled(target_center, 5.0, GOLD);
-            painter.circle_stroke(target_center, 10.0, Stroke::new(1.5, CYAN));
+            let center = target.center();
+            let from = pos2(
+                if center.x < bubble_rect.center().x { bubble_rect.left() } else { bubble_rect.right() },
+                bubble_rect.center().y,
+            );
+            painter.line_segment([from, center], Stroke::new(2.0, GOLD));
+            painter.circle_filled(center, 4.0, GOLD);
         }
 
         let step_info = &STEPS[step];
@@ -160,52 +139,36 @@ impl PainterApp {
             .show(ctx, |ui| {
                 egui::Frame::new()
                     .fill(Color32::from_rgb(24, 31, 42))
-                    .stroke(Stroke::new(2.0, GOLD))
-                    .inner_margin(egui::Margin::same(12))
+                    .stroke(Stroke::new(1.5, GOLD))
+                    .inner_margin(egui::Margin::same(10))
                     .show(ui, |ui| {
-                        ui.set_width(width - 24.0);
+                        ui.set_width(width - 20.0);
                         ui.horizontal(|ui| {
-                            let sprite_index = match step {
-                                0 => 0,
-                                1 => 1,
-                                2 => 2,
-                                _ => 3,
-                            };
-                            if let Some(texture) = self.tutorial_images[sprite_index].as_ref() {
-                                ui.add(
-                                    egui::Image::new((texture.id(), vec2(132.0, 141.0)))
-                                        ,
-                                );
-                            } else {
-                                ui.allocate_ui(vec2(132.0, 141.0), |ui| {
-                                    ui.centered_and_justified(|ui| {
-                                        ui.label(egui::RichText::new("B").size(64.0).strong().color(GOLD));
-                                    });
-                                });
+                            if let Some(texture) = self.tutorial_image.as_ref() {
+                                ui.add(egui::Image::new((texture.id(), vec2(108.0, 168.0))));
                             }
                             ui.vertical(|ui| {
                                 ui.horizontal(|ui| {
-                                    ui.label(egui::RichText::new("BASTION").strong().size(12.0).color(CYAN));
+                                    ui.label(egui::RichText::new("BASTION").strong().color(CYAN));
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        ui.label(egui::RichText::new(format!("{}/{}", step + 1, STEPS.len())).small().color(Color32::from_gray(160)));
+                                        ui.label(egui::RichText::new(format!("{}/{}", step + 1, STEPS.len())).small().color(Color32::from_gray(165)));
                                     });
                                 });
+                                ui.label(egui::RichText::new(step_info.title).strong().size(17.0).color(GOLD));
                                 ui.add_space(4.0);
-                                ui.label(egui::RichText::new(step_info.title).strong().size(18.0).color(GOLD));
-                                ui.add_space(5.0);
-                                ui.label(egui::RichText::new(step_info.text).size(14.0).color(Color32::from_rgb(235, 239, 244)));
-                                ui.add_space(7.0);
+                                ui.label(egui::RichText::new(step_info.text).size(13.0).color(Color32::from_rgb(235, 239, 244)));
+                                ui.add_space(6.0);
                                 egui::Frame::new()
                                     .fill(Color32::from_rgb(36, 47, 62))
-                                    .inner_margin(egui::Margin::symmetric(8, 6))
+                                    .inner_margin(egui::Margin::symmetric(7, 5))
                                     .show(ui, |ui| {
-                                        ui.label(egui::RichText::new(step_info.aside).italics().size(12.0).color(CYAN));
+                                        ui.label(egui::RichText::new(step_info.aside).italics().size(11.0).color(CYAN));
                                     });
                             });
                         });
-                        ui.add_space(3.0);
+                        ui.add_space(2.0);
                         ui.horizontal(|ui| {
-                            if ui.button(egui::RichText::new("Pular tutorial").color(Color32::from_gray(190))).clicked() {
+                            if ui.button("Pular tutorial").clicked() {
                                 self.finish_first_run_tutorial();
                             }
                             if step > 0 && ui.button("← Voltar").clicked() {
@@ -213,10 +176,9 @@ impl PainterApp {
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 let label = if step + 1 == STEPS.len() { "Começar a pintar ✓" } else { "Próximo →" };
-                                if ui.add(
-                                    egui::Button::new(egui::RichText::new(label).strong().color(INK))
-                                        .fill(GOLD),
-                                ).clicked() {
+                                if ui.add(egui::Button::new(
+                                    egui::RichText::new(label).strong().color(INK)
+                                ).fill(GOLD)).clicked() {
                                     if step + 1 == STEPS.len() {
                                         self.finish_first_run_tutorial();
                                     } else {
@@ -228,6 +190,6 @@ impl PainterApp {
                     });
             });
 
-        ctx.request_repaint_after(Duration::from_millis(90));
+        ctx.request_repaint_after(Duration::from_millis(120));
     }
 }
