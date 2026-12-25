@@ -1757,6 +1757,7 @@ impl ViewRenderer {
 
     /// Queues an explicit shadow rebuild. The request survives frames where the
     /// 3D viewport is hidden and is consumed only after a shadow pass is encoded.
+    #[allow(dead_code)] // The Project button performs the AO mesh-map bake instead.
     pub fn request_shadow_recalculation(&mut self) {
         self.force_shadow_rebuild = true;
         self.shadow_key = None;
