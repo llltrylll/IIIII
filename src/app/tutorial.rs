@@ -1,7 +1,7 @@
 //! First-run, skippable comic tutorial featuring pre-rendered Blockbench poses.
 use super::{PainterApp, Workspace};
 use eframe::egui;
-use egui::{Color32, Id, LayerId, Order, Pos2, Rect, Stroke, Vec2, pos2, vec2};
+use egui::{Color32, Id, LayerId, Order, Rect, Stroke, pos2, vec2};
 use std::time::Duration;
 
 const SPRITES: [&[u8]; 4] = [
