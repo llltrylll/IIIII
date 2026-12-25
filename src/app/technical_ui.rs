@@ -98,7 +98,7 @@ impl TechnicalMetric {
                     if report.from_cache {
                         "Bake: cache".into()
                     } else if let Some(gpu) = report.seconds() {
-                        format!("Bake {:.2}s GPU + {:.2}s prep", gpu, report.prep_seconds)
+                        format!("Bake {:.2}s execution + {:.2}s prep", gpu, report.prep_seconds)
                     } else {
                         "Bake: finished".into()
                     }
@@ -417,11 +417,11 @@ impl PainterApp {
                         ui.label(format!("Source: {}", report.source));
                         ui.label(format!("Maps: {}", report.baked.count_ones()));
                         ui.label(format!("Mesh: {} triangles · {} parts · {} feature edges", report.triangles, report.parts, report.hard_edges));
-                        ui.label(format!("Resolution: {}² · {} rays/texel", report.resolution, report.rays_per_texel));
+                        ui.label(format!("Resolution: {}² · up to {} rays/texel", report.resolution, report.rays_per_texel));
                         if report.from_cache {
                             ui.label("Latest maps loaded from bake cache.");
                         } else if let Some(gpu) = report.seconds() {
-                            ui.label(format!("GPU wall time: {:.3} s · CPU preparation: {:.3} s", gpu, report.prep_seconds));
+                            ui.label(format!("Execution wall time: {:.3} s · CPU preparation: {:.3} s", gpu, report.prep_seconds));
                         } else {
                             ui.label("Bake timing is still being finalized.");
                         }
@@ -607,7 +607,7 @@ impl PainterApp {
                                     if report.from_cache {
                                         ui.label("Bake · cache");
                                     } else if let Some(gpu) = report.seconds() {
-                                        ui.label(format!("Bake · {:.2}s GPU + {:.2}s prep", gpu, report.prep_seconds));
+                                        ui.label(format!("Bake · {:.2}s execution + {:.2}s prep", gpu, report.prep_seconds));
                                     } else {
                                         ui.label("Bake · finished");
                                     }
@@ -653,7 +653,7 @@ impl PainterApp {
         let bake = self.engine.bake_report.as_ref().map_or_else(
             || "No completed bake report.".to_string(),
             |report| format!(
-                "source={}\ntriangles={}\nparts={}\nfeature_edges={}\nresolution={}\nrays_per_texel={}\nfrom_cache={}\ngpu_seconds={:?}\nprep_seconds={:.6}\nmissed_percent={:?}\nfilled_percent={:?}\nbaked_map_mask={:#010x}\n",
+                "source={}\ntriangles={}\nparts={}\nfeature_edges={}\nresolution={}\nrays_per_texel={}\nfrom_cache={}\nelapsed_seconds={:?}\nprep_seconds={:.6}\nmissed_percent={:?}\nfilled_percent={:?}\nbaked_map_mask={:#010x}\n"
                 report.source,
                 report.triangles,
                 report.parts,

@@ -5050,11 +5050,11 @@ impl PainterApp {
             let time = if r.from_cache {
                 "loaded from the bake cache".to_string()
             } else {
-                r.seconds().map_or("…".to_string(), |s| format!("{:.2}s GPU + {:.2}s prep", s, r.prep_seconds))
+                r.seconds().map_or("…".to_string(), |s| format!("{:.2}s execution + {:.2}s prep", s, r.prep_seconds))
             };
             ui.label(
                 egui::RichText::new(format!(
-                    "{} · {} tris · {} parts · {} feature edges · {}² · {} rays/texel · {}",
+                    "{} · {} tris · {} parts · {} feature edges · {}² · up to {} rays/texel · {}",
                     r.source, r.triangles, r.parts, r.hard_edges, r.resolution, r.rays_per_texel, time
                 ))
                 .small()
