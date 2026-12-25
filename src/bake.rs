@@ -1862,6 +1862,10 @@ impl BakeReport {
         self.finished.load(Ordering::Acquire)
     }
 
+    pub fn valid_texel_count(&self) -> u32 {
+        self.valid_texels.load(Ordering::Relaxed)
+    }
+
     /// Keeps the full-bake report intact while replacing only the AO timing
     /// and coverage values after a selective Ambient Occlusion rebake.
     pub fn with_ambient_occlusion_from(&self, ao_report: &BakeReport) -> BakeReport {
