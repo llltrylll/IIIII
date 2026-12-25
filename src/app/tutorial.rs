@@ -4,7 +4,7 @@ use eframe::egui;
 use egui::{Color32, Id, LayerId, Order, Rect, Stroke, pos2, vec2};
 use std::time::Duration;
 
-const TUTORIAL_VERSION: u32 = 2;
+pub(super) const TUTORIAL_VERSION: u32 = 3;
 const BASTION_PORTRAIT: &[u8] =
     include_bytes!("../../assets/tutorial/bastion/bastion_portrait.png");
 
@@ -44,6 +44,7 @@ const STEPS: [TutorialStep; 4] = [
 impl PainterApp {
     fn finish_first_run_tutorial(&mut self) {
         self.first_run_tutorial_open = false;
+        self.show_welcome = false;
         self.prefs.tutorial_seen = true;
         self.prefs.tutorial_version = TUTORIAL_VERSION;
         self.prefs_applied.tutorial_seen = true;
@@ -53,6 +54,19 @@ impl PainterApp {
         } else {
             self.status = "Tutorial concluído. Importe uma malha ou abra um projeto para começar.".into();
         }
+    }
+
+    /// Reopens the guided first-run flow from Help.
+    pub(super) fn open_tutorial(&mut self) {
+        self.workspace = Workspace::Paint;
+        self.first_run_tutorial_open = true;
+        self.first_run_tutorial_step = 0;
+        self.show_welcome = true;
+        self.tutorial_import_target = None;
+        self.tutorial_tool_target = None;
+        self.tutorial_size_target = None;
+        self.tutorial_opacity_target = None;
+        self.tutorial_top_controls_target = None;
     }
 
     pub(super) fn first_run_tutorial(&mut self, ctx: &egui::Context) {
@@ -218,6 +232,9 @@ impl PainterApp {
                                         self.finish_first_run_tutorial();
                                     } else {
                                         self.first_run_tutorial_step += 1;
+                                        if step == 0 {
+                                            self.show_welcome = false;
+                                        }
                                     }
                                 }
                             });
