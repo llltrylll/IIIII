@@ -201,8 +201,7 @@ impl PainterApp {
                                 .stroke(Stroke::new(1.0, Color32::from_rgb(72, 126, 154)))
                                 .inner_margin(egui::Margin::same(10))
                                 .show(ui, |ui| {
-                                    // Keep the reading area visually separate from both
-                                    // the comic background and Bastion's portrait.
+                                    // Dedicated reading surface, distinct from the comic frame.
                                     ui.set_width((width - 164.0).max(136.0));
                                     ui.vertical(|ui| {
                                         ui.horizontal(|ui| {
@@ -227,3 +226,32 @@ impl PainterApp {
                                 });
                         });
                         ui.add_space(2.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("Pular tutorial").clicked() {
+                                self.finish_first_run_tutorial();
+                            }
+                            if step > 0 && ui.button("← Voltar").clicked() {
+                                self.first_run_tutorial_step = self.first_run_tutorial_step.saturating_sub(1);
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let label = if step + 1 == STEPS.len() { "Concluir ✓" } else { "Próximo →" };
+                                if ui.add(egui::Button::new(
+                                    egui::RichText::new(label).strong().color(INK)
+                                ).fill(GOLD)).clicked() {
+                                    if step + 1 == STEPS.len() {
+                                        self.finish_first_run_tutorial();
+                                    } else {
+                                        self.first_run_tutorial_step += 1;
+                                        if step == 0 {
+                                            self.show_welcome = false;
+                                        }
+                                    }
+                                }
+                            });
+                        });
+                    });
+            });
+
+        ctx.request_repaint_after(Duration::from_millis(120));
+    }
+}
