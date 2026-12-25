@@ -196,52 +196,35 @@ impl PainterApp {
                                         });
                                     }
                                 });
-                            ui.vertical(|ui| {
-                                ui.horizontal(|ui| {
-                                    ui.label(egui::RichText::new("BASTION").strong().color(CYAN));
-                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        ui.label(egui::RichText::new(format!("{}/{}", step + 1, STEPS.len())).small().color(Color32::from_gray(165)));
+                            egui::Frame::new()
+                                .fill(Color32::from_rgb(37, 52, 70))
+                                .stroke(Stroke::new(1.0, Color32::from_rgb(72, 126, 154)))
+                                .inner_margin(egui::Margin::same(10))
+                                .show(ui, |ui| {
+                                    // Keep the reading area visually separate from both
+                                    // the comic background and Bastion's portrait.
+                                    ui.set_width((width - 164.0).max(136.0));
+                                    ui.vertical(|ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.label(egui::RichText::new("BASTION").strong().color(CYAN));
+                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                ui.label(egui::RichText::new(format!("{}/{}", step + 1, STEPS.len())).small().color(Color32::from_gray(190)));
+                                            });
+                                        });
+                                        ui.add_space(3.0);
+                                        ui.label(egui::RichText::new(step_info.title).strong().size(16.0).color(GOLD));
+                                        ui.add_space(5.0);
+                                        ui.label(egui::RichText::new(step_info.text).size(12.5).color(Color32::from_rgb(242, 245, 249)));
+                                        ui.add_space(7.0);
+                                        egui::Frame::new()
+                                            .fill(Color32::from_rgb(26, 39, 54))
+                                            .stroke(Stroke::new(1.0, Color32::from_rgb(57, 86, 108)))
+                                            .inner_margin(egui::Margin::symmetric(7, 5))
+                                            .show(ui, |ui| {
+                                                ui.label(egui::RichText::new(step_info.aside).italics().size(10.5).color(CYAN));
+                                            });
                                     });
                                 });
-                                ui.label(egui::RichText::new(step_info.title).strong().size(16.0).color(GOLD));
-                                ui.add_space(4.0);
-                                ui.label(egui::RichText::new(step_info.text).size(12.5).color(Color32::from_rgb(235, 239, 244)));
-                                ui.add_space(6.0);
-                                egui::Frame::new()
-                                    .fill(Color32::from_rgb(36, 47, 62))
-                                    .inner_margin(egui::Margin::symmetric(7, 5))
-                                    .show(ui, |ui| {
-                                        ui.label(egui::RichText::new(step_info.aside).italics().size(10.5).color(CYAN));
-                                    });
-                            });
+                        });
                         });
                         ui.add_space(2.0);
-                        ui.horizontal(|ui| {
-                            if ui.button("Pular tutorial").clicked() {
-                                self.finish_first_run_tutorial();
-                            }
-                            if step > 0 && ui.button("← Voltar").clicked() {
-                                self.first_run_tutorial_step = self.first_run_tutorial_step.saturating_sub(1);
-                            }
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                let label = if step + 1 == STEPS.len() { "Concluir ✓" } else { "Próximo →" };
-                                if ui.add(egui::Button::new(
-                                    egui::RichText::new(label).strong().color(INK)
-                                ).fill(GOLD)).clicked() {
-                                    if step + 1 == STEPS.len() {
-                                        self.finish_first_run_tutorial();
-                                    } else {
-                                        self.first_run_tutorial_step += 1;
-                                        if step == 0 {
-                                            self.show_welcome = false;
-                                        }
-                                    }
-                                }
-                            });
-                        });
-                    });
-            });
-
-        ctx.request_repaint_after(Duration::from_millis(120));
-    }
-}
