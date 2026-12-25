@@ -653,7 +653,7 @@ impl PainterApp {
         let bake = self.engine.bake_report.as_ref().map_or_else(
             || "No completed bake report.".to_string(),
             |report| format!(
-                "source={}\ntriangles={}\nparts={}\nfeature_edges={}\nresolution={}\nrays_per_texel={}\nfrom_cache={}\nelapsed_seconds={:?}\nprep_seconds={:.6}\nmissed_percent={:?}\nfilled_percent={:?}\nbaked_map_mask={:#010x}\n"
+                "source={}\ntriangles={}\nparts={}\nfeature_edges={}\nresolution={}\nrays_per_texel={}\nfrom_cache={}\nelapsed_seconds={:?}\nprep_seconds={:.6}\nmissed_percent={:?}\nfilled_percent={:?}\nbaked_map_mask={:#010x}\n",
                 report.source,
                 report.triangles,
                 report.parts,
