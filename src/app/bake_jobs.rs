@@ -218,7 +218,7 @@ impl PainterApp {
 
     /// Settings for the next bake. ID-only jobs retain only the categorical ID map.
     pub(super) fn job_bake_settings(&self) -> bake::BakeSettings {
-        let settings = self.bake_settings.clone();
+        let mut settings = self.bake_settings.clone();
         if self.bake_id_only {
             id_only_settings(settings)
         } else if self.bake_ao_only {
