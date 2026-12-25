@@ -739,6 +739,9 @@ impl PainterApp {
             }
         }
 
+        if kind == ViewKind::V3d && self.first_run_tutorial_open {
+            self.tutorial_view_target = Some(rect);
+        }
         let painter = ui.painter_at(rect);
         let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
         let id = match kind {
@@ -913,53 +916,7 @@ impl PainterApp {
                 });
         }
 
-        // Show the compact quick-start guide in the upper-left of whichever
-        // viewport is currently visible. The 3D pane owns it in Split mode,
-        // avoiding duplicate Areas when both viewports are open.
-        let guide_view = (kind == ViewKind::V3d && self.layout != Layout::View2d)
-            || (kind == ViewKind::V2d && self.layout == Layout::View2d);
-        if self.workspace == Workspace::Paint && self.quick_tutorial_open && guide_view {
-            egui::Area::new(egui::Id::unique("quick_tutorial_overlay"))
-                .order(egui::Order::Foreground)
-                .fixed_pos(rect.min + vec2(10.0, 30.0))
-                .constrain(true)
-                .show(ui.ctx(), |ui| {
-                    egui::Frame::popup(ui.style())
-                        .inner_margin(egui::Margin::same(9))
-                        .show(ui, |ui| {
-                            ui.set_max_width(224.0);
-                            ui.horizontal(|ui| {
-                                ui.label(egui::RichText::new("ATALHOS ESSENCIAIS").strong().size(11.0));
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    if ui.small_button("×").on_hover_text("Fechar tutorial (F4)").clicked() {
-                                        self.quick_tutorial_open = false;
-                                    }
-                                });
-                            });
-                            ui.separator();
-                            let shortcut = |ui: &mut egui::Ui, key: &str, action: &str| {
-                                ui.horizontal(|ui| {
-                                    ui.label(egui::RichText::new(key).strong().monospace().size(11.0));
-                                    ui.label(egui::RichText::new(action).size(11.0).color(theme::TEXT_DIM));
-                                });
-                            };
-                            shortcut(ui, "1", "Pincel");
-                            shortcut(ui, "2", "Borracha");
-                            shortcut(ui, "Z + RMB", "Opacidade · arraste");
-                            shortcut(ui, "X + RMB", "Tamanho · arraste");
-                            shortcut(ui, "Ctrl + RMB", "Dureza · arraste");
-                            ui.separator();
-                            shortcut(ui, "F1", "3D + UV");
-                            shortcut(ui, "F2", "Somente 3D");
-                            shortcut(ui, "F3", "Somente UV");
-                            shortcut(ui, "F", "Enquadrar malha");
-                            ui.separator();
-                            ui.label(egui::RichText::new("F4  Mostrar / ocultar este guia").small().color(theme::TEXT_DIM));
-                            ui.label(egui::RichText::new("RMB: orbitar · MMB: mover").small().color(theme::TEXT_DIM));
-                        });
-                });
-        }
-    }
+
 
     /// After every view drew: strokes end when the button is released, and
     /// the 3D depth the brush reads stays valid when no 3D view is showing.
