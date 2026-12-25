@@ -1009,6 +1009,8 @@ pub struct PainterApp {
     layer_clipboard: Option<Vec<Layer>>,
     status: String,
     show_help: bool,
+    /// Compact shortcut guide over the upper-left of the active viewport.
+    quick_tutorial_open: bool,
     show_about: bool,
     /// The welcome window (startup, or Help → Welcome).
     show_welcome: bool,
@@ -2665,6 +2667,7 @@ impl PainterApp {
             layer_clipboard: None,
             status: "Ready. Paint with LMB, orbit with Alt+LMB or RMB, pan with MMB.".into(),
             show_help: false,
+            quick_tutorial_open: true,
             show_about: false,
             show_welcome: false,
             welcome_tex: None,
@@ -4065,6 +4068,10 @@ impl PainterApp {
         // to camera navigation, not to global tools or layer shortcuts.
         if self.walk_navigation {
             return;
+        }
+        if self.workspace == Workspace::Paint && ctx.input_mut(|i| i.key_pressed(Key::F4) && !i.modifiers.any()) {
+            self.quick_tutorial_open = !self.quick_tutorial_open;
+            ctx.request_repaint();
         }
         // Layer shortcuts only in the paint workspace, and not over the graph
         // editor: there Delete removes nodes and Ctrl+C / Ctrl+V copy them, and
