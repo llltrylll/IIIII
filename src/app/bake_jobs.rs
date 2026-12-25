@@ -287,7 +287,7 @@ impl PainterApp {
             self.start_bake_ambient_occlusion(ctx);
         } else {
             let set_name = self.mesh.sets.get(self.sets.active)
-                .map_or("active Texture Set", |set| set.name.as_str());
+                .map_or_else(|| "active Texture Set".to_owned(), |set| set.name.clone());
             self.start_bake(ctx);
             self.status = format!(
                 "{set_name} has no previous mesh-map bake; generating its initial maps before shadows can be recalculated."
