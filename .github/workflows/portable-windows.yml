@@ -1,5 +1,6 @@
 name: Portable Windows RAR
 
+# The Bastion render script is a packaging input; changes must rebuild the RAR.
 on:
   # Changes to packaging or launcher code intentionally trigger a fresh portable build.
   push:
