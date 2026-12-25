@@ -91,16 +91,16 @@ fn default_tree(ws: Workspace) -> Tree<Pane> {
     let mut t = Tiles::default();
     let root = match ws {
         Workspace::Paint => {
+            // Start with the Shelf as its own left dock column. It is a real
+            // egui_tiles pane (not part of the fixed tool strip), so users can
+            // resize it, move it, or tab it with any other panel.
+            let shelf = t.insert_pane(Pane::Shelf);
+            let shelf = t.insert_tab_tile(vec![shelf]);
             let v3 = t.insert_pane(Pane::View3d);
             let v2 = t.insert_pane(Pane::View2d);
             let v3 = t.insert_tab_tile(vec![v3]);
             let v2 = t.insert_tab_tile(vec![v2]);
             let views = t.insert_horizontal_tile(vec![v3, v2]);
-            let shelf = t.insert_pane(Pane::Shelf);
-            let shelf = t.insert_tab_tile(vec![shelf]);
-            let left = t.insert_vertical_tile(vec![views, shelf]);
-            share(&mut t, left, views, 4.0);
-            share(&mut t, left, shelf, 1.0);
             let stack: Vec<TileId> = [Pane::Layers, Pane::MeshMaps, Pane::TextureSet, Pane::Preview].map(|p| t.insert_pane(p)).to_vec();
             let stack = t.insert_tab_tile(stack);
             let props = t.insert_pane(Pane::Properties);
@@ -108,8 +108,9 @@ fn default_tree(ws: Workspace) -> Tree<Pane> {
             let right = t.insert_vertical_tile(vec![stack, props]);
             share(&mut t, right, stack, 1.0);
             share(&mut t, right, props, 1.4);
-            let root = t.insert_horizontal_tile(vec![left, right]);
-            share(&mut t, root, left, 3.2);
+            let root = t.insert_horizontal_tile(vec![shelf, views, right]);
+            share(&mut t, root, shelf, 1.0);
+            share(&mut t, root, views, 3.2);
             share(&mut t, root, right, 1.0);
             root
         }
@@ -355,7 +356,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_paint_layout_keeps_lighting_out_of_the_material_shelf() {
+    fn default_paint_layout_starts_with_a_dockable_left_shelf() {
         let tree = default_tree(Workspace::Paint);
         assert!(tree.tiles.find_pane(&Pane::Shelf).is_some());
         assert!(tree.tiles.find_pane(&Pane::Lighting).is_none());
