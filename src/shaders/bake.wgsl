@@ -130,6 +130,10 @@ var<private> skip_part: u32 = 0xffffffffu;
 // thin one.
 var<private> cull_back: bool = false;
 
+// During AO/cavity rays, any hit within this distance makes both visibility
+// outputs closed, so the traversal need not find the nearest such hit.
+var<private> early_hit_distance: f32 = 0.0;
+
 const NONE: u32 = 0xffffffffu;
 const STACK: u32 = 64u;
 
@@ -235,7 +239,7 @@ fn intersect(o: vec3<f32>, d: vec3<f32>, tmax: f32, any_hit: bool) -> Hit {
                     h.tri = ti;
                     h.b1 = bu;
                     h.b2 = bv;
-                    if (any_hit) {
+                    if (any_hit || (early_hit_distance > 0.0 && t <= early_hit_distance)) {
                         return h;
                     }
                 }
@@ -881,6 +885,10 @@ fn cs_occlusion(@builtin(global_invocation_id) gid: vec3<u32>) {
     var open = 0.0;
     var cav_open = 0.0;
     var bent = vec3<f32>(0.0);
+    // A hit within cavity distance is already sufficient to close both AO
+    // and cavity for this ray; do not traverse farther looking for a nearer
+    // hit when its exact distance cannot change either output.
+    early_hit_distance = u.b.z;
     for (var i = 0u; i < ao_n; i++) {
         let r = hammersley(i, ao_n, shift_ao);
         let j = rand2(seed ^ (i * 0x02e5be93u + 17u)) - 0.5;
@@ -899,6 +907,7 @@ fn cs_occlusion(@builtin(global_invocation_id) gid: vec3<u32>) {
             cav_open += 1.0;
         }
     }
+    early_hit_distance = 0.0;
     fold_reach = 0.0;
     var ao = select(1.0, open / f32(ao_n), ao_n > 0u);
     var cavity = select(1.0, cav_open / f32(ao_n), ao_n > 0u);
