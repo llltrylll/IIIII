@@ -39,6 +39,27 @@ fn project_bake_source_plan(
 
 use super::*;
 
+/// Visible Texture Sets with an existing bake, active set first. AO is stored
+/// per Texture Set, so a scene-wide visibility change must refresh every
+/// visible set rather than only the one currently being edited.
+fn visible_baked_shadow_targets(
+    active: usize,
+    hidden_sets: &[bool],
+    has_bake: &[bool],
+) -> Vec<usize> {
+    let count = has_bake.len();
+    let mut order = Vec::with_capacity(count);
+    if active < count {
+        order.push(active);
+    }
+    order.extend((0..count).filter(|&set| set != active));
+
+    order.into_iter()
+        .filter(|&set| !hidden_sets.get(set).copied().unwrap_or(false))
+        .filter(|&set| has_bake[set])
+        .collect()
+}
+
 /// Build the AO bake snapshot from geometry currently visible in the viewport.
 /// Hidden texture sets and imported objects are excluded as both UV targets
 /// and occluders; all remaining visible sets can still occlude the active set.
