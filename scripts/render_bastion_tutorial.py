@@ -268,6 +268,16 @@ def warp_textured_triangle(canvas, atlas, destination, source):
 def render_pose(model, atlas, clips, acting, output_path):
     parents, groups = hierarchy(model)
     animated = evaluate_animations(model, clips)
+    # Three-quarter front camera, with a slight downward angle.
+    target = [0.0, 15.5, 0.0]
+    camera = [30.0, 28.0, -58.0]
+    forward = norm(sub(target, camera))
+    right = norm([forward[1] * 0.0 - forward[2], -forward[0] * 0.0, forward[0]])
+    up = norm([
+        right[1] * forward[2] - right[2] * forward[1],
+        right[2] * forward[0] - right[0] * forward[2],
+        right[0] * forward[1] - right[1] * forward[0],
+    ])
     render_faces = []
     all_points = []
     hierarchy_coverage = {"braco_e": False, "braco_d": False, "cabeca": False}
@@ -315,22 +325,6 @@ def render_pose(model, atlas, clips, acting, output_path):
     if not all(hierarchy_coverage.values()):
         missing = [name for name, present in hierarchy_coverage.items() if not present]
         raise RuntimeError(f"Bastion animation hierarchy did not reach expected body groups: {missing}")
-
-    # Three-quarter front camera, with a slight downward angle.
-    global target, camera, forward, right, up
-    target = [0.0, 15.5, 0.0]
-    camera = [30.0, 28.0, -58.0]
-    forward = norm(sub(target, camera))
-    right = norm([
-        forward[1] * 0.0 - forward[2] * 1.0,
-        forward[2] * 0.0 - forward[0] * 0.0,
-        forward[0] * 1.0 - forward[1] * 0.0,
-    ])
-    up = norm([
-        right[1] * forward[2] - right[2] * forward[1],
-        right[2] * forward[0] - right[0] * forward[2],
-        right[0] * forward[1] - right[1] * forward[0],
-    ])
 
     projected = []
     for point in all_points:
