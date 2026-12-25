@@ -691,8 +691,12 @@ impl PainterApp {
                 let name = self.mesh.sets.get(*set).map_or("unknown", |texture_set| texture_set.name.as_str());
                 let (uv_tiles, full_tiles, custom_tiles, postprocess_dispatches, submitted, completed) =
                     run.tile_diagnostics();
+                let dilation_passes = run.dilation_passes() as usize;
+                let dilation_sets = if run.report.used_cage { 2 } else { 1 };
+                let dilation_draws = uv_tiles * dilation_passes * dilation_sets;
+                let full_dilation_draws = full_tiles * dilation_passes * dilation_sets;
                 format!(
-                    "phase=running\ntarget_texture_set_index={}\ntarget_texture_set_name={}\nphase_elapsed_seconds={:.3}\nresolution={}\nid_only={}\nrequested_maps={:#010x}\ncustom_map_count={}\nuv_occlusion_tiles={}/{}\nuv_tile_grid_coverage_percent={:.2}\ncustom_tiles={}\ntiles_submitted={}/{}\ntiles_completed={}\npostprocess_full_resolution_dispatches={}\npostprocess_full_resolution_pixel_invocations_upper_bound={}\n",
+                    "phase=running\ntarget_texture_set_index={}\ntarget_texture_set_name={}\nphase_elapsed_seconds={:.3}\nresolution={}\nid_only={}\nrequested_maps={:#010x}\ncustom_map_count={}\nuv_occlusion_tiles={}/{}\nuv_tile_grid_coverage_percent={:.2}\nuv_dilation_draw_calls_scissored={}/{}\ncustom_tiles={}\ntiles_submitted={}/{}\ntiles_completed={}\npostprocess_full_resolution_dispatches={}\npostprocess_full_resolution_pixel_invocations_upper_bound={}\n",
                     set,
                     name,
                     phase_started.elapsed().as_secs_f64(),
@@ -703,6 +707,8 @@ impl PainterApp {
                     uv_tiles,
                     full_tiles,
                     if full_tiles > 0 { uv_tiles as f64 * 100.0 / full_tiles as f64 } else { 0.0 },
+                    dilation_draws,
+                    full_dilation_draws,
                     custom_tiles,
                     submitted,
                     run.total_tiles(),
