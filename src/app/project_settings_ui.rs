@@ -212,13 +212,16 @@ impl PainterApp {
                     .small()
                     .color(theme::TEXT_DIM),
             );
-            let can_rebake_ao = self.engine.has_bake && self.bake_job.is_none();
-            if ui.add_enabled(can_rebake_ao, egui::Button::new("Recalculate shadows")).clicked() {
-                self.start_bake_ambient_occlusion(ui.ctx());
+            let can_recalculate_shadows = self.bake_job.is_none();
+            if ui.add_enabled(can_recalculate_shadows, egui::Button::new("Recalculate shadows"))
+                .on_hover_text("Rebake AO from the currently visible geometry. A Texture Set without an earlier full bake gets its initial maps first.")
+                .clicked()
+            {
+                self.start_recalculate_shadows(ui.ctx());
             }
             if !self.engine.has_bake {
                 ui.label(
-                    egui::RichText::new("Run a full mesh-map bake once before recalculating Ambient Occlusion.")
+                    egui::RichText::new("This Texture Set has no previous bake. The first click creates its mesh maps; later clicks update only AO.")
                         .small()
                         .color(theme::TEXT_DIM),
                 );
