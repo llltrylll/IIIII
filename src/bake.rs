@@ -2007,13 +2007,16 @@ pub struct GpuBaker {
 
 const TILE: u32 = 256;
 /// Mid-sized OpenGL dispatches balance viewport responsiveness with per-dispatch overhead.
-const GL_TILE: u32 = 128;
-const GL_MAX_IN_FLIGHT: usize = 2;
-/// Shared integrated GPUs get one dispatch per UI frame; queue depth alone
-/// still lets two expensive tiles monopolize the adapter during a bake.
+// WGL/GL on shared-memory integrated GPUs needs much smaller dispatches.
+// The 128² tile caused ~60 ms UI callback gaps on a Vega 8 while a bake was
+// active. A 64² tile caps each ray-tracing submission at one quarter the work;
+// keeping only one in flight prevents the next dispatch from queuing behind it.
+const GL_TILE: u32 = 64;
+const GL_MAX_IN_FLIGHT: usize = 1;
+/// Keep one bounded GL dispatch per UI frame so viewport presentation can run.
 const GL_MAX_TILES_PER_PUMP: usize = 1;
-/// Custom-map tiles are smaller: a flow walk traces hundreds of rays a texel.
-const CUSTOM_TILE: u32 = 128;
+/// Custom-map tiles are also bounded on GL; flow maps can trace hundreds of rays per texel.
+const CUSTOM_TILE: u32 = 64;
 const MAX_IN_FLIGHT: usize = 3;
 const DILATE: u32 = 16;
 
