@@ -2593,7 +2593,7 @@ impl PainterApp {
 
         const FIRST_RUN_TUTORIAL_VERSION: u32 = 2;
         let first_run_tutorial_open = prefs.tutorial_version < FIRST_RUN_TUTORIAL_VERSION;
-        let show_welcome = prefs.show_welcome;
+        let show_welcome = prefs.show_welcome || first_run_tutorial_open;
         let mut app = PainterApp {
             rs,
             mesh,
