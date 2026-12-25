@@ -599,6 +599,9 @@ pub struct PreparedScene {
     /// The low-poly triangles baked: one texture set's. Rays still see the
     /// whole mesh.
     raster: std::ops::Range<u32>,
+    /// Conservative UV bounds for each raster triangle, used to skip empty
+    /// ray-tracing tiles while retaining the complete dilation border.
+    uv_bounds: Vec<[f32; 4]>,
     /// Low-poly-only bakes: one vertex per low-poly corner in BVH order, with
     /// the triangle's BVH slot + 2 in the tangent w (sign = handedness).
     low_corners: Option<Vec<crate::mesh::Vertex>>,
@@ -1137,6 +1140,52 @@ fn group_draws(indices: &[u32], tris: std::ops::Range<usize>, group: impl Fn(usi
 
 /// Builds the bake source on a worker thread: loads the high poly if any,
 /// builds the BVH, finds mesh parts and assigns IDs.
+/// Returns only the tile origins that can intersect a raster triangle or its
+/// DILATE-pixel padding. Bounds are expanded before tile quantization, so every
+/// texel the UV raster/dilation passes can produce remains scheduled.
+fn uv_tile_coordinates(uv_bounds: &[[f32; 4]], res: u32, tile_size: u32) -> Vec<[u32; 2]> {
+    if res == 0 || tile_size == 0 {
+        return Vec::new();
+    }
+    let tiles_per_axis = res.div_ceil(tile_size);
+    let mut occupied = vec![false; (tiles_per_axis as usize).saturating_mul(tiles_per_axis as usize)];
+    let padding = DILATE as i64 + 1;
+    let edge = res as i64;
+
+    for &[min_u, min_v, max_u, max_v] in uv_bounds {
+        if ![min_u, min_v, max_u, max_v].into_iter().all(f32::is_finite) {
+            continue;
+        }
+        let min_x = (min_u * res as f32).floor() as i64 - padding;
+        let min_y = (min_v * res as f32).floor() as i64 - padding;
+        let max_x = (max_u * res as f32).ceil() as i64 + padding;
+        let max_y = (max_v * res as f32).ceil() as i64 + padding;
+        if max_x < 0 || max_y < 0 || min_x >= edge || min_y >= edge {
+            continue;
+        }
+
+        let x0 = min_x.max(0).min(edge - 1) as u32 / tile_size;
+        let y0 = min_y.max(0).min(edge - 1) as u32 / tile_size;
+        let x1 = max_x.max(0).min(edge - 1) as u32 / tile_size;
+        let y1 = max_y.max(0).min(edge - 1) as u32 / tile_size;
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                occupied[(y * tiles_per_axis + x) as usize] = true;
+            }
+        }
+    }
+
+    let mut tiles = Vec::new();
+    for y in 0..tiles_per_axis {
+        for x in 0..tiles_per_axis {
+            if occupied[(y * tiles_per_axis + x) as usize] {
+                tiles.push([x * tile_size, y * tile_size]);
+            }
+        }
+    }
+    tiles
+}
+
 /// A-trous denoise passes for an AO ray count: 4 at Draft (16 rays) down to
 /// 1 at Ultra (384), keeping the leftover noise about the same.
 fn denoise_passes(ao_rays: u32) -> u32 {
@@ -1346,6 +1395,32 @@ pub fn prepare_cancellable(
     let start = Instant::now();
     let low_tris = low.indices.len() / 3;
     let raster = low.sets.get(set).map_or(0..low_tris as u32, |s| s.tris.clone());
+    let mut uv_bounds = Vec::with_capacity(raster.end.saturating_sub(raster.start) as usize);
+    for triangle in raster.clone() {
+        if triangle.is_multiple_of(8192) {
+            check_prepare_cancelled(cancel)?;
+        }
+        let first = triangle as usize * 3;
+        let Some(indices) = low.indices.get(first..first + 3) else { continue };
+        let mut coords = [[0.0f32; 2]; 3];
+        let mut valid = true;
+        for (corner, &index) in indices.iter().enumerate() {
+            if let Some(vertex) = low.vertices.get(index as usize) {
+                coords[corner] = vertex.uv;
+            } else {
+                valid = false;
+                break;
+            }
+        }
+        if !valid || !coords.iter().flatten().all(|value| value.is_finite()) {
+            continue;
+        }
+        let min_u = coords.iter().map(|uv| uv[0]).fold(f32::INFINITY, f32::min);
+        let min_v = coords.iter().map(|uv| uv[1]).fold(f32::INFINITY, f32::min);
+        let max_u = coords.iter().map(|uv| uv[0]).fold(f32::NEG_INFINITY, f32::max);
+        let max_v = coords.iter().map(|uv| uv[1]).fold(f32::NEG_INFINITY, f32::max);
+        uv_bounds.push([min_u, min_v, max_u, max_v]);
+    }
     let (positions, normals, indices, tri_material, material_count, source, src_objects, tri_vertex_color) = match &settings.high_poly {
         Some(path) => {
             let mut hp = HighPoly::load(path, low.center, low.scale)?;
@@ -1713,6 +1788,7 @@ pub fn prepare_cancellable(
         cage_reach,
         uv_scale: uv_scale(low, raster.clone()),
         raster,
+        uv_bounds,
     })
 }
 
@@ -2743,21 +2819,16 @@ impl GpuBaker {
             });
         }
 
-        let mut tiles = Vec::new();
         let tile_size = if self.is_gl { GL_TILE } else { TILE };
-        for y in (0..res).step_by(tile_size as usize) {
-            for x in (0..res).step_by(tile_size as usize) {
-                tiles.push([x, y, 0]);
-            }
-        }
-        // Custom maps, a texture (four maps) at a time: pass 1 + texture index.
+        let mut tiles: Vec<[u32; 3]> = uv_tile_coordinates(&scene.uv_bounds, res, tile_size)
+            .into_iter()
+            .map(|[x, y]| [x, y, 0])
+            .collect();
+        // Custom maps use their own tile size but the same conservative UV coverage.
         let custom_tile = if self.is_gl { GL_CUSTOM_TILE } else { CUSTOM_TILE };
+        let custom_tiles = uv_tile_coordinates(&scene.uv_bounds, res, custom_tile);
         for g in 0..custom.len() as u32 {
-            for y in (0..res).step_by(custom_tile as usize) {
-                for x in (0..res).step_by(custom_tile as usize) {
-                    tiles.push([x, y, 1 + g]);
-                }
-            }
+            tiles.extend(custom_tiles.iter().map(|&[x, y]| [x, y, 1 + g]));
         }
         BakeRun {
             res,
@@ -4237,5 +4308,38 @@ mod vertex_color_id_source_tests {
         assert_eq!(merged.custom, vec![4, 7]);
         assert_eq!(merged.triangles, 12);
         assert_eq!(merged.missed_percent(), Some(3.0));
+    }
+}
+
+
+#[cfg(test)]
+mod uv_tile_coordinate_tests {
+    use super::uv_tile_coordinates;
+
+    #[test]
+    fn schedules_only_tiles_intersecting_uv_bounds_and_dilation() {
+        let tiles = uv_tile_coordinates(&[[0.25, 0.25, 0.26, 0.26]], 1024, 128);
+        assert_eq!(tiles, vec![[128, 128], [256, 128], [128, 256], [256, 256]]);
+        assert!(!tiles.contains(&[0, 0]));
+        assert!(!tiles.contains(&[384, 384]));
+    }
+
+    #[test]
+    fn clips_uv_bounds_outside_the_texture_without_wrapping() {
+        let tiles = uv_tile_coordinates(&[[-0.5, -0.5, -0.4, -0.4]], 1024, 128);
+        assert!(tiles.is_empty());
+    }
+
+    #[test]
+    fn empty_or_non_finite_uv_bounds_schedule_no_tiles() {
+        assert!(uv_tile_coordinates(&[], 2048, 128).is_empty());
+        assert!(uv_tile_coordinates(&[[f32::NAN, 0.0, 1.0, 1.0]], 2048, 128).is_empty());
+        assert!(uv_tile_coordinates(&[[0.0, 0.0, 1.0, 1.0]], 0, 128).is_empty());
+    }
+
+    #[test]
+    fn uv_bounds_cover_the_texture_when_islands_reach_both_edges() {
+        let tiles = uv_tile_coordinates(&[[0.0, 0.0, 1.0, 1.0]], 256, 128);
+        assert_eq!(tiles, vec![[0, 0], [128, 0], [0, 128], [128, 128]]);
     }
 }
