@@ -650,10 +650,13 @@ impl PainterApp {
             ))
         }).collect::<Vec<_>>().join("\n");
         let custom_shader = self.views.has_custom_shader();
+        let active_set_name = self.mesh.sets.get(self.sets.active).map_or("unknown", |set| set.name.as_str());
         let bake = self.engine.bake_report.as_ref().map_or_else(
-            || "No completed bake report.".to_string(),
+            || "No completed bake report for the active Texture Set.".to_string(),
             |report| format!(
-                "source={}\ntriangles={}\nparts={}\nfeature_edges={}\nresolution={}\nrays_per_texel={}\nfrom_cache={}\nelapsed_seconds={:?}\nprep_seconds={:.6}\nmissed_percent={:?}\nfilled_percent={:?}\nbaked_map_mask={:#010x}\n",
+                "report_scope=last_completed_bake_for_active_texture_set\nreport_texture_set_index={}\nreport_texture_set_name={}\nsource={}\ntriangles={}\nparts={}\nfeature_edges={}\nresolution={}\nrays_per_texel={}\nfrom_cache={}\nelapsed_seconds={:?}\nprep_seconds={:.6}\nmissed_percent={:?}\nfilled_percent={:?}\nbaked_map_mask={:#010x}\n",
+                self.sets.active,
+                active_set_name,
                 report.source,
                 report.triangles,
                 report.parts,
@@ -668,6 +671,47 @@ impl PainterApp {
                 report.baked,
             ),
         );
+        let current_bake_job = match &self.bake_job {
+            None => "phase=idle".to_string(),
+            Some(BakeJob::Preparing { phase_started, set, settings, id_only, .. }) => {
+                let name = self.mesh.sets.get(*set).map_or("unknown", |texture_set| texture_set.name.as_str());
+                let resolution = self.set_engines().get(*set).map_or(self.engine.res, |engine| engine.res);
+                format!(
+                    "phase=preparing\ntarget_texture_set_index={}\ntarget_texture_set_name={}\nphase_elapsed_seconds={:.3}\nresolution={}\nid_only={}\nrequested_maps={:#010x}\ncustom_map_count={}\n",
+                    set,
+                    name,
+                    phase_started.elapsed().as_secs_f64(),
+                    resolution,
+                    id_only,
+                    settings.baked_maps(),
+                    settings.custom.len(),
+                )
+            }
+            Some(BakeJob::Running { run, phase_started, set, settings, id_only, .. }) => {
+                let name = self.mesh.sets.get(*set).map_or("unknown", |texture_set| texture_set.name.as_str());
+                let (uv_tiles, full_tiles, custom_tiles, postprocess_dispatches, submitted, completed) =
+                    run.tile_diagnostics();
+                format!(
+                    "phase=running\ntarget_texture_set_index={}\ntarget_texture_set_name={}\nphase_elapsed_seconds={:.3}\nresolution={}\nid_only={}\nrequested_maps={:#010x}\ncustom_map_count={}\nuv_occlusion_tiles={}/{}\nuv_tile_grid_coverage_percent={:.2}\ncustom_tiles={}\ntiles_submitted={}/{}\ntiles_completed={}\npostprocess_full_resolution_dispatches={}\npostprocess_full_resolution_pixel_invocations_upper_bound={}\n",
+                    set,
+                    name,
+                    phase_started.elapsed().as_secs_f64(),
+                    run.res,
+                    id_only,
+                    settings.baked_maps(),
+                    settings.custom.len(),
+                    uv_tiles,
+                    full_tiles,
+                    if full_tiles > 0 { uv_tiles as f64 * 100.0 / full_tiles as f64 } else { 0.0 },
+                    custom_tiles,
+                    submitted,
+                    run.total_tiles(),
+                    completed,
+                    postprocess_dispatches,
+                    u64::from(run.res) * u64::from(run.res) * postprocess_dispatches as u64,
+                )
+            }
+        };
         let f6 = if self.meter.on {
             self.meter.text(
                 self.engine.res,
@@ -690,7 +734,7 @@ impl PainterApp {
         };
 
         format!(
-            "{}\n\nAPPLICATION / FRAME\nframe_callback_interval_wall_ms={:.6}\ncallback_rate_fps={:.3}\nviewport_fps_estimate={:.3}\negui_stable_dt_ms={:.6}\nui_frame_cpu_ema_ms={:.6}\nui_frame_recent_peak_ms={:.6}\nstatus={}\n\nVIEWPORT / BACKGROUND RECOMPOSITION\ncustom_preview_shader_compiled={}\nparked_texture_sets_dirty={}/{}\n{}\n\nGPU ADAPTER\n{:#?}\n\nGPU DEVICE LIMITS\n{:#?}\ngpu_resource_allocation_estimate_bytes={}\ndocument_shared_undo_readback_cache_bytes={}\nundo_memory_bytes={}\nundo_memory_limit_bytes={}\nundo_steps={}\n\nBAKE REPORT\n{}\nCURRENT BAKE SETTINGS\n{:#?}\n\nF6 PAINT PROFILER\n{}\n\nMESH / UV / NORMAL / TANGENT DIAGNOSTICS\n{}",
+            "{}\n\nAPPLICATION / FRAME\nframe_callback_interval_wall_ms={:.6}\ncallback_rate_fps={:.3}\nviewport_fps_estimate={:.3}\negui_stable_dt_ms={:.6}\nui_frame_cpu_ema_ms={:.6}\nui_frame_recent_peak_ms={:.6}\nstatus={}\n\nVIEWPORT / BACKGROUND RECOMPOSITION\ncustom_preview_shader_compiled={}\nparked_texture_sets_dirty={}/{}\n{}\n\nGPU ADAPTER\n{:#?}\n\nGPU DEVICE LIMITS\n{:#?}\ngpu_resource_allocation_estimate_bytes={}\ndocument_shared_undo_readback_cache_bytes={}\nundo_memory_bytes={}\nundo_memory_limit_bytes={}\nundo_steps={}\n\nCURRENT BAKE JOB\n{}\n\nBAKE REPORT\n{}\nCURRENT BAKE SETTINGS\n{:#?}\n\nF6 PAINT PROFILER\n{}\n\nMESH / UV / NORMAL / TANGENT DIAGNOSTICS\n{}",
             self.diagnostic_context_report("technical panel copy"),
             self.frame_wall_interval_ms,
             if self.frame_wall_interval_ms > 0.01 { 1000.0 / self.frame_wall_interval_ms } else { 0.0 },
@@ -710,6 +754,7 @@ impl PainterApp {
             undo_bytes,
             self.undo.max_ram_bytes as u64,
             self.undo.undo.len(),
+            current_bake_job,
             bake,
             self.bake_settings,
             f6,
