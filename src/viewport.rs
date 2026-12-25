@@ -36,6 +36,8 @@ pub enum ViewMode {
     WorldNormal,
     Position,
     MissedRays,
+    /// Raw 0..1 directional-key shadow visibility (black = shadow, white = lit).
+    ShadowVisibility,
 }
 
 impl ViewMode {
@@ -54,7 +56,7 @@ impl ViewMode {
     pub fn all() -> Vec<ViewMode> {
         let mut v = Self::CHANNELS.to_vec();
         v.extend((0..crate::engine::MAPS.len()).map(ViewMode::Map));
-        v.extend([ViewMode::WorldNormal, ViewMode::Position, ViewMode::MissedRays]);
+        v.extend([ViewMode::WorldNormal, ViewMode::Position, ViewMode::MissedRays, ViewMode::ShadowVisibility]);
         v
     }
 
@@ -75,6 +77,7 @@ impl ViewMode {
             ViewMode::WorldNormal => 19,
             ViewMode::Position => 20,
             ViewMode::MissedRays => 21,
+            ViewMode::ShadowVisibility => 26,
         }
     }
 
@@ -95,6 +98,7 @@ impl ViewMode {
             ViewMode::WorldNormal => "World Space Normal",
             ViewMode::Position => "Position",
             ViewMode::MissedRays => "Missed Rays",
+            ViewMode::ShadowVisibility => "Shadow Visibility",
         }
     }
 }
@@ -1930,7 +1934,7 @@ impl ViewRenderer {
 
             let gl_shadow = self.view3d.gl_depth_color
                 && settings.key.on
-                && settings.mode == ViewMode::Material
+                && matches!(settings.mode, ViewMode::Material | ViewMode::ShadowVisibility)
                 && self.custom_mesh.is_none();
             let key = ViewBindGroupKey {
                 engine: engine.viewport_binding_identity(),

@@ -219,6 +219,20 @@ impl PainterApp {
                 self.status = "Shadow-map redraw requested; waiting for the 3D GPU pass.".into();
                 ui.ctx().request_repaint();
             }
+            if ui.add_enabled(self.view.key.on, egui::Button::new("Inspect shadow visibility")).clicked() {
+                self.view.mode = ViewMode::ShadowVisibility;
+                self.views.request_shadow_recalculation();
+                self.shadow_recalculation_feedback_pending = true;
+                self.shadow_recalculation_completed = false;
+                self.status = "Shadow visibility diagnostic requested; black is shadowed and white is lit.".into();
+                ui.ctx().request_repaint();
+            }
+            if self.view.mode == ViewMode::ShadowVisibility
+                && ui.small_button("Return to Material view").clicked()
+            {
+                self.view.mode = ViewMode::Material;
+                ui.ctx().request_repaint();
+            }
             if self.views.shadow_recalculation_pending() {
                 ui.label(
                     egui::RichText::new("Redraw pending: waiting for the 3D viewport GPU pass.")

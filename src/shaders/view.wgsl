@@ -421,6 +421,8 @@ fn shade(s: Surface, n: vec3<f32>, v: vec3<f32>, shadow: f32) -> vec3<f32> {
             return mix(base, vec3<f32>(1.0, 0.02, 0.02), s.d.w);
         }
         case 22: { return lin(s.f.r); }
+        // Diagnostic view: display the exact shadow factor passed to PBR.
+        case 26: { return vec3<f32>(shadow); }
         default: {}
     }
     return shade_pbr(s, n, v, shadow);
@@ -551,7 +553,7 @@ fn mesh_shade_inputs(in: MeshOut, front: bool) -> Shade {
     // Raw channel/map views do not use lighting or a shading frame. Avoid
     // derivative reconstruction and the 3x3 shadow PCF on these unlit modes.
     let mode = i32(g.params.x);
-    if (mode != 0 && mode != 5 && g.bg2.w < 0.5) {
+    if (mode != 0 && mode != 5 && mode != 26 && g.bg2.w < 0.5) {
         c.n = vec3<f32>(0.0, 0.0, 1.0);
         c.gn = vec3<f32>(0.0, 0.0, 1.0);
         c.v = vec3<f32>(0.0, 0.0, 1.0);
@@ -650,7 +652,7 @@ fn mesh_shade_inputs(in: MeshOut, front: bool) -> Shade {
     // when its shading normal faces away. Skip the expensive shadow PCF in
     // both cases; custom graph shaders still receive the full shadow input.
     let custom_preview = g.bg2.w > 0.5;
-    if (g.sun_c.w > 0.5 && (custom_preview || (mode == 0 && dot(c.n, g.sun.xyz) > 0.0))) {
+    if (g.sun_c.w > 0.5 && (custom_preview || mode == 26 || (mode == 0 && dot(c.n, g.sun.xyz) > 0.0))) {
         c.shadow = key_shadow(in.wpos, c.gn);
     }
     c.uv = in.uv;

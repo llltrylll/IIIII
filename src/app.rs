@@ -4522,7 +4522,8 @@ impl PainterApp {
                             }
                             ui.separator();
                             ui.label(egui::RichText::new("MESH MAPS").small().color(theme::TEXT_DIM));
-                            for m in ViewMode::all().into_iter().skip(ViewMode::CHANNELS.len()) {
+                            for m in ViewMode::all().into_iter().skip(ViewMode::CHANNELS.len())
+                                .filter(|mode| *mode != ViewMode::ShadowVisibility) {
                                 ui.selectable_value(&mut self.view.uv_mode, m, m.name());
                             }
                             if !self.bake_settings.custom.is_empty() {
