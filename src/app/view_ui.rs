@@ -915,8 +915,7 @@ impl PainterApp {
                     });
                 });
         }
-
-
+    }
 
     /// After every view drew: strokes end when the button is released, and
     /// the 3D depth the brush reads stays valid when no 3D view is showing.
