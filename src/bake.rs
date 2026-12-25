@@ -1156,10 +1156,10 @@ fn uv_tile_coordinates(uv_bounds: &[[f32; 4]], res: u32, tile_size: u32) -> Vec<
         if ![min_u, min_v, max_u, max_v].into_iter().all(f32::is_finite) {
             continue;
         }
-        let min_x = (min_u * res as f32).floor() as i64 - padding;
-        let min_y = (min_v * res as f32).floor() as i64 - padding;
-        let max_x = (max_u * res as f32).ceil() as i64 + padding;
-        let max_y = (max_v * res as f32).ceil() as i64 + padding;
+        let min_x = ((min_u * res as f32).floor() as i64).saturating_sub(padding);
+        let min_y = ((min_v * res as f32).floor() as i64).saturating_sub(padding);
+        let max_x = ((max_u * res as f32).ceil() as i64).saturating_add(padding);
+        let max_y = ((max_v * res as f32).ceil() as i64).saturating_add(padding);
         if max_x < 0 || max_y < 0 || min_x >= edge || min_y >= edge {
             continue;
         }
