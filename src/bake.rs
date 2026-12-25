@@ -2015,8 +2015,9 @@ const GL_TILE: u32 = 64;
 const GL_MAX_IN_FLIGHT: usize = 1;
 /// Keep one bounded GL dispatch per UI frame so viewport presentation can run.
 const GL_MAX_TILES_PER_PUMP: usize = 1;
-/// Custom-map tiles are also bounded on GL; flow maps can trace hundreds of rays per texel.
-const CUSTOM_TILE: u32 = 64;
+/// Custom maps retain the existing Vulkan tile size; GL uses a smaller tile.
+const CUSTOM_TILE: u32 = 128;
+const GL_CUSTOM_TILE: u32 = 64;
 const MAX_IN_FLIGHT: usize = 3;
 const DILATE: u32 = 16;
 
@@ -2728,9 +2729,10 @@ impl GpuBaker {
             }
         }
         // Custom maps, a texture (four maps) at a time: pass 1 + texture index.
+        let custom_tile = if self.is_gl { GL_CUSTOM_TILE } else { CUSTOM_TILE };
         for g in 0..custom.len() as u32 {
-            for y in (0..res).step_by(CUSTOM_TILE as usize) {
-                for x in (0..res).step_by(CUSTOM_TILE as usize) {
+            for y in (0..res).step_by(custom_tile as usize) {
+                for x in (0..res).step_by(custom_tile as usize) {
                     tiles.push([x, y, 1 + g]);
                 }
             }
@@ -2836,7 +2838,8 @@ impl GpuBaker {
                         (36, v(target)),
                     ],
                 );
-                Self::dispatch(&mut encoder, &self.custom.0, &group, CUSTOM_TILE.min(run.res - x), CUSTOM_TILE.min(run.res - y));
+                let custom_tile = if self.is_gl { GL_CUSTOM_TILE } else { CUSTOM_TILE };
+                Self::dispatch(&mut encoder, &self.custom.0, &group, custom_tile.min(run.res - x), custom_tile.min(run.res - y));
             }
             run.in_flight.fetch_add(1, Ordering::AcqRel);
             queue.submit([encoder.finish()]);
