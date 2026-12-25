@@ -290,7 +290,11 @@ def render_pose(model, atlas, clips, acting, output_path):
             continue
         x0, y0, z0 = [float(value) for value in lo]
         x1, y1, z1 = [float(value) for value in hi]
-        if min(abs(x1 - x0), abs(y1 - y0), abs(z1 - z0)) < 0.001:
+        dimensions = sorted((abs(x1 - x0), abs(y1 - y0), abs(z1 - z0)))
+        # Blockbench facial details are intentionally zero-thickness cuboids.
+        # Keep a flat plane (two non-zero dimensions); reject only point/line
+        # remnants that cannot produce a surface.
+        if dimensions[1] < 0.001:
             continue
         corners = [
             [x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0],
