@@ -12,6 +12,7 @@ on:
       - "build.rs"
       - "scripts/package.ps1"
       - "scripts/windows-launcher.cs"
+      - "scripts/render_bastion_tutorial.py"
   workflow_dispatch:
 
 permissions:
