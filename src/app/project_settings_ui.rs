@@ -239,7 +239,7 @@ impl PainterApp {
             };
             if !unbaked_visible.is_empty() {
                 let active_needs_bake = unbaked_visible.iter().any(|(index, _)| *index == self.sets.active);
-                let other_count = unbaked_visible.len() - usize::from(active_needs_bake);
+                let other_count = unbaked_visible.iter().filter(|entry| entry.0 != self.sets.active).count();
                 let message = if active_needs_bake {
                     format!(
                         "The active set will get its initial full bake first; {other_count} other visible set(s) without a bake are skipped until initialized."
