@@ -40,7 +40,10 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: Bastion-Tutorial-Poses-Preview
-          path: assets/tutorial/generated/*.png
+          path: |
+            assets/tutorial/generated/*.png
+            assets/tutorial/bastion/bastion_v13.bbmodel
+            scripts/render_bastion_tutorial.py
           if-no-files-found: error
           retention-days: 7
 
