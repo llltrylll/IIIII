@@ -346,6 +346,8 @@ enum BakeJob {
         settings: crate::bake::BakeSettings,
         id_only: bool,
         set: usize,
+        /// Time spent in the current preparation phase, including cache lookup.
+        phase_started: Instant,
     },
     /// GPU passes in progress; keep the exact settings used for preparation.
     Running {
@@ -354,6 +356,8 @@ enum BakeJob {
         settings: crate::bake::BakeSettings,
         id_only: bool,
         set: usize,
+        /// Time spent in the current GPU execution phase.
+        phase_started: Instant,
     },
 }
 
