@@ -208,7 +208,7 @@ impl PainterApp {
 
             section(ui, "Lighting");
             ui.label(
-                egui::RichText::new("Rebakes the Ambient Occlusion (AO) shadow map for the active Texture Set using only currently visible Texture Sets and mesh objects. Other baked maps and painted map fixes are preserved.")
+                egui::RichText::new("Rebakes only the Ambient Occlusion (AO) map for the active Texture Set, using visible Texture Sets and mesh objects. Other baked maps and painted map fixes are preserved.")
                     .small()
                     .color(theme::TEXT_DIM),
             );
@@ -220,7 +220,7 @@ impl PainterApp {
                 "Recalculate shadows"
             };
             if ui.button(shadow_button)
-                .on_hover_text("Rebake AO from the currently visible geometry. A Texture Set without an earlier full bake gets its initial maps first. Clicking during another bake queues the request.")
+                .on_hover_text("Rebake only AO from visible geometry. On a Texture Set without a previous bake, this initializes AO only. Clicking during another bake queues the request.")
                 .clicked()
                 && !self.pending_shadow_recalculation
             {
@@ -228,7 +228,7 @@ impl PainterApp {
             }
             if !self.engine.has_bake {
                 ui.label(
-                    egui::RichText::new("This Texture Set has no previous bake. The first click creates its mesh maps; later clicks update only AO.")
+                    egui::RichText::new("No previous bake exists. This click creates only the AO map from visible geometry; other mesh maps remain neutral until a full bake.")
                         .small()
                         .color(theme::TEXT_DIM),
                 );
