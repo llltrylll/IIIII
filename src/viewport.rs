@@ -598,7 +598,8 @@ struct Globals {
 
 /// OpenGL adapters commonly expose only 16 sampled fragment textures.
 /// OpenGL exposes fewer sampled fragment textures. Its directional shadow
-/// depth is packed into the existing world-position binding for Material mode.
+/// depth is packed into the existing world-position binding for Material and
+/// Shadow Visibility modes.
 fn view_shader_source(gl_depth_color: bool, manual_srgb_decode: bool) -> String {
     let mut source = include_str!("shaders/view.wgsl").to_owned();
     if !gl_depth_color {
@@ -635,7 +636,9 @@ fn view_shader_source(gl_depth_color: bool, manual_srgb_decode: bool) -> String 
     let end = tail.find(SHADOW_END).expect("key shadow function terminator must exist") + 2;
     let packed_shadow = r#"fn key_shadow(p: vec3<f32>, gn: vec3<f32>) -> f32 {
     // Custom graph previews keep the real world-position map in this slot.
-    if (g.bg2.w > 0.5) {
+    // Shadow Visibility uses the built-in diagnostic shader, so it must still
+    // sample the packed map even when a custom graph is loaded.
+    if (g.bg2.w > 0.5 && i32(g.params.x) != 26) {
         return 1.0;
     }
     let dimensions = textureDimensions(t_wpos);
