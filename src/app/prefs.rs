@@ -352,6 +352,7 @@ fn resolution_combo(ui: &mut egui::Ui, id: &str, v: &mut u32) {
     });
 }
 
+/// The first-run walkthrough needs Welcome even when the user disabled it for later launches.
 pub(super) fn startup_welcome_visible(show_welcome_preference: bool, first_run_tutorial_open: bool) -> bool {
     show_welcome_preference || first_run_tutorial_open
 }
