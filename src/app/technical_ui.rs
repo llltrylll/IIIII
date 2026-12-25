@@ -695,8 +695,10 @@ impl PainterApp {
                 let dilation_sets = if run.report.used_cage { 2 } else { 1 };
                 let dilation_draws = uv_tiles * dilation_passes * dilation_sets;
                 let full_dilation_draws = full_tiles * dilation_passes * dilation_sets;
+                let valid_texels = run.report.valid_texel_count();
+                let rays_per_texel = run.report.rays_per_texel;
                 format!(
-                    "phase=running\ntarget_texture_set_index={}\ntarget_texture_set_name={}\nphase_elapsed_seconds={:.3}\nresolution={}\nid_only={}\nrequested_maps={:#010x}\ncustom_map_count={}\nuv_occlusion_tiles={}/{}\nuv_tile_grid_coverage_percent={:.2}\nuv_dilation_draw_calls_scissored={}/{}\ncustom_tiles={}\ntiles_submitted={}/{}\ntiles_completed={}\npostprocess_full_resolution_dispatches={}\npostprocess_full_resolution_pixel_invocations_upper_bound={}\n",
+                    "phase=running\ntarget_texture_set_index={}\ntarget_texture_set_name={}\nphase_elapsed_seconds={:.3}\nresolution={}\nid_only={}\nrequested_maps={:#010x}\ncustom_map_count={}\nuv_occlusion_tiles={}/{}\nuv_tile_grid_coverage_percent={:.2}\nuv_dilation_draw_calls_scissored={}/{}\ncustom_tiles={}\ntiles_submitted={}/{}\ntiles_completed={}\nsurface_texels_counted={}\nrays_per_texel={}\nestimated_ray_iterations={}\npostprocess_full_resolution_dispatches={}\npostprocess_full_resolution_pixel_invocations_upper_bound={}\n",
                     set,
                     name,
                     phase_started.elapsed().as_secs_f64(),
@@ -713,6 +715,9 @@ impl PainterApp {
                     submitted,
                     run.total_tiles(),
                     completed,
+                    valid_texels,
+                    rays_per_texel,
+                    u64::from(valid_texels) * u64::from(rays_per_texel),
                     postprocess_dispatches,
                     u64::from(run.resolution()) * u64::from(run.resolution()) * postprocess_dispatches as u64,
                 )
