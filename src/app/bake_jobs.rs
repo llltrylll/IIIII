@@ -888,6 +888,41 @@ impl PainterApp {
 }
 
 #[cfg(test)]
+mod visible_shadow_target_tests {
+    use super::visible_baked_shadow_targets;
+
+    #[test]
+    fn visible_baked_sets_are_recalculated_active_first() {
+        let targets = visible_baked_shadow_targets(
+            1,
+            &[false, false, false],
+            &[true, true, true],
+        );
+        assert_eq!(targets, vec![1, 0, 2]);
+    }
+
+    #[test]
+    fn hidden_or_unbaked_sets_are_not_recalculated() {
+        let targets = visible_baked_shadow_targets(
+            0,
+            &[false, true, false, false],
+            &[true, true, false, true],
+        );
+        assert_eq!(targets, vec![0, 3]);
+    }
+
+    #[test]
+    fn invalid_active_index_does_not_break_set_order() {
+        let targets = visible_baked_shadow_targets(
+            99,
+            &[],
+            &[true, true],
+        );
+        assert_eq!(targets, vec![0, 1]);
+    }
+}
+
+#[cfg(test)]
 mod project_bake_source_plan_tests {
     use super::{
         id_only_settings, next_full_bake_id_source, project_bake_source_plan, queue_deferred_id_rebake,
