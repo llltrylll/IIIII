@@ -2178,6 +2178,10 @@ impl BakeRun {
     pub fn total_tiles(&self) -> usize {
         self.tiles.len()
     }
+
+    pub fn resolution(&self) -> u32 {
+        self.res
+    }
 }
 
 impl GpuBaker {
