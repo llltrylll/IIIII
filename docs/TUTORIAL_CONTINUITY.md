@@ -63,7 +63,7 @@ Generated pose commit is created by the Windows workflow after rendering. Verify
 
 ## Validation status
 
-- The renderer successfully generated four distinct textured images in the Windows workflow; preview artifact ID `17865270169` from an earlier run was superseded by artifact `17865270169`? Check the latest run artifacts before using a preview.
+- The renderer successfully generated four distinct textured images in the Windows workflow; preview artifact ID `17865270169` belongs to run `51827016702`.
 - Current portable Windows workflow run: `51827016702` (head `ba08d167632c3d0f5f9cea07229d001b5905444f`). At last update, pose generation and upload completed; generated PNGs were committed; Rust dependency cache was restored and shader validation was underway.
 - Current CI workflow run: `51827016817`. Pose generation passed; the Windows Rust build was running.
 - No new RAR is considered delivered until the optimized build, package audit, WinRAR archive test, and upload artifact all succeed.
