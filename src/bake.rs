@@ -2618,8 +2618,9 @@ impl GpuBaker {
         settings: &BakeSettings,
         res: u32,
     ) -> BakeRun {
+        let started = Instant::now();
         let uploads = SceneUploads::borrowed(device, scene);
-        self.start_uploaded(device, queue, mesh, scene, settings, res, uploads)
+        self.start_uploaded(device, queue, mesh, scene, settings, res, uploads, started)
     }
 
     /// Bake a prepared scene that can release its CPU arrays after each upload.
@@ -2633,8 +2634,9 @@ impl GpuBaker {
         settings: &BakeSettings,
         res: u32,
     ) -> BakeRun {
+        let started = Instant::now();
         let uploads = SceneUploads::owned(device, scene);
-        self.start_uploaded(device, queue, mesh, scene, settings, res, uploads)
+        self.start_uploaded(device, queue, mesh, scene, settings, res, uploads, started)
     }
 
     fn start_uploaded(
@@ -2646,6 +2648,7 @@ impl GpuBaker {
         settings: &BakeSettings,
         res: u32,
         uploads: SceneUploads,
+        started: Instant,
     ) -> BakeRun {
         let SceneUploads {
             nodes, bake_vertices, bake_triangles, tri_vcolor, parts, ids, seg_nodes, segs,
@@ -2848,7 +2851,9 @@ impl GpuBaker {
             baked: settings.baked_maps(),
             custom: settings.baked_custom().iter().map(|c| c.id).collect(),
             from_cache: false,
-            started: Instant::now(),
+            // Measure the entire GPU-side bake pipeline from the first buffer
+            // upload, not merely from after the initial UV/surface submission.
+            started,
             gpu_seconds: AtomicU32::new(0),
             finished: AtomicBool::new(false),
             valid_texels: AtomicU32::new(0),
