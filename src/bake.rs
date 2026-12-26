@@ -400,12 +400,6 @@ impl BakeSettings {
         (self.maps & ALL_MAPS) | ALWAYS_MAPS
     }
 
-    /// Flag bit passed to the bake shader: when Cavity is disabled, AO-only
-    /// rays may stop at the AO distance after their first accepted hit.
-    fn ao_only_cutoff_flag(&self) -> u32 {
-        u32::from(!self.bakes(2)) << 3
-    }
-
     /// The custom maps this bake makes (the first [`MAX_CUSTOM_MAPS`]).
     pub fn baked_custom(&self) -> &[CustomMap] {
         &self.custom[..self.custom.len().min(MAX_CUSTOM_MAPS)]
@@ -2792,7 +2786,7 @@ impl GpuBaker {
                 height_range(s.front, s.rear * if s.builds_cage() { scene.cage_reach / s.front.max(1e-6) } else { 1.0 }, cage.is_some().then_some(scene.cage_reach)),
                 s.baked_maps() as f32,
                 2.0 * scene.uv_scale / res as f32,
-                (u32::from(s.builds_cage()) | u32::from(s.ignore_backfaces) << 1 | u32::from(s.fill_misses) << 2 | s.ao_only_cutoff_flag()) as f32,
+                (u32::from(s.builds_cage()) | u32::from(s.ignore_backfaces) << 1 | u32::from(s.fill_misses) << 2) as f32,
             ],
             cust: [[0.0; 4]; CUSTOM_PER_TEXTURE * 3],
         };
@@ -3252,14 +3246,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn ao_only_cutoff_flag_is_set_only_when_cavity_map_is_disabled() {
-        let mut settings = BakeSettings::default();
-        assert_eq!(settings.ao_only_cutoff_flag(), 0);
-        settings.maps &= !(1 << 2);
-        assert_eq!(settings.ao_only_cutoff_flag(), 8);
-    }
-
-    #[test]
     fn ray_budget_includes_buried_probe_and_respects_disabled_maps() {
         let mut settings = BakeSettings::default();
         assert_eq!(settings.total_rays_per_texel(), 138);
@@ -3595,10 +3581,10 @@ pub(crate) mod tests {
         let (_instance, adapter, device, queue) = gpu_with_adapter();
         assert_eq!(adapter.get_info().backend, wgpu::Backend::Gl, "expected an OpenGL adapter");
 
-        let mesh = Primitive::RoundedCube.build();
+        let mesh = Primitive::Torus.build();
         let gpu_mesh = GpuMesh::new(&device, &mesh);
         let mut settings = BakeSettings::default();
-        settings.maps = 0;
+        settings.maps = (1 << 0) | (1 << 2);
         settings.aa = 1;
         let mut scene = prepare(&mesh, &settings, 0).expect("low-poly bake preparation");
         let baker = GpuBaker::new_for_adapter(&device, &adapter);
@@ -3612,6 +3598,12 @@ pub(crate) mod tests {
             device.poll(wgpu::PollType::wait_indefinitely()).expect("OpenGL bake poll");
         };
         device.poll(wgpu::PollType::wait_indefinitely()).expect("OpenGL bake completion");
+        assert_eq!(
+            run.report.baked & ((1 << 0) | (1 << 2)),
+            (1 << 0) | (1 << 2),
+            "the OpenGL bake must execute both AO and Cavity",
+        );
+        assert_eq!(run.report.rays_per_texel, 74, "Standard AO + Cavity ray budget");
 
         if run.low[0].format == F::Rgba32Uint {
             assert_eq!(run.low[2].format, F::Rgba32Uint);
