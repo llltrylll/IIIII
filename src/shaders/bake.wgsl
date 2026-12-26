@@ -438,7 +438,14 @@ fn hammersley(i: u32, n: u32, shift: vec2<f32>) -> vec2<f32> {
 // around an interpolated normal can point below the triangle they start on.
 fn above(d: vec3<f32>, g: vec3<f32>) -> vec3<f32> {
     let k = dot(d, g);
-    return select(d, normalize(d - 2.0 * k * g), k < 1e-3);
+    if (k < 1e-3) {
+        // Do not reflect a slightly positive grazing ray: that sends it below
+        // the face and can create self-hits. Remove its normal component and
+        // rebuild it with a small positive clearance instead.
+        let tangent = d - g * k;
+        return normalize(tangent + g * 1e-3);
+    }
+    return d;
 }
 
 fn onb(n: vec3<f32>) -> mat3x3<f32> {
@@ -970,8 +977,14 @@ fn buried(o: vec3<f32>, n: vec3<f32>, seed: u32) -> bool {
     for (var i = 0u; i < BURY_RAYS; i++) {
         let d = cone_dir(n, 0.0, hammersley(i, BURY_RAYS, shift));
         let h = intersect(o, d, 1e6, false);
-        if (h.tri != NONE && dot(hit_normal(h, d), d) > 0.0) {
-            back += 1u;
+        if (h.tri != NONE) {
+            // Back-face classification is geometric. Interpolated shading
+            // normals can cross a hemisphere at hard edges or on bent facets.
+            let shading_n = hit_normal(h, d);
+            let face_n = hit_geo_normal(h.tri, shading_n);
+            if (dot(face_n, d) > 0.0) {
+                back += 1u;
+            }
         }
         // The threshold is six of nine. Stop as soon as either outcome is
         // inevitable; this preserves the exact vote while avoiding needless

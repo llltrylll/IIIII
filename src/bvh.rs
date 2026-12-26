@@ -32,6 +32,9 @@ pub struct Hit {
 
 const BINS: usize = 12;
 const MAX_LEAF: u32 = 4;
+// The GPU ray traversals use a fixed 64-node stack. Capping tree depth here
+// leaves headroom for pending sibling nodes without ever dropping a subtree.
+const MAX_GPU_TRAVERSAL_DEPTH: u32 = 48;
 
 /// Keeps normal BVH traversals allocation-free. The overflow vector is only
 /// used if an unusually unbalanced tree exceeds the inline traversal depth.
@@ -186,9 +189,9 @@ impl Bvh {
         let mut order: Vec<u32> = (0..n as u32).collect();
         let mut nodes = Vec::with_capacity(2 * n / MAX_LEAF as usize + 1);
         nodes.push(Node { min: Vec3::ZERO, max: Vec3::ZERO, first: 0, count: n as u32 });
-        let mut stack = vec![0usize];
+        let mut stack = vec![(0usize, 0u32)];
 
-        while let Some(ni) = stack.pop() {
+        while let Some((ni, depth)) = stack.pop() {
             let (first, count) = (nodes[ni].first as usize, nodes[ni].count as usize);
             let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
             let (mut clo, mut chi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
@@ -202,7 +205,7 @@ impl Bvh {
             }
             nodes[ni].min = lo;
             nodes[ni].max = hi;
-            if count as u32 <= MAX_LEAF {
+            if count as u32 <= MAX_LEAF || depth >= MAX_GPU_TRAVERSAL_DEPTH {
                 continue;
             }
 
@@ -277,8 +280,8 @@ impl Bvh {
             nodes.push(Node { min: lo, max: hi, first: mid as u32, count: (first + count - mid) as u32 });
             nodes[ni].first = left as u32;
             nodes[ni].count = 0;
-            stack.push(left);
-            stack.push(left + 1);
+            stack.push((left, depth + 1));
+            stack.push((left + 1, depth + 1));
         }
 
         (nodes, order)
@@ -436,6 +439,51 @@ mod tests {
         }
         assert_eq!(stack.pop(), Some(0));
         assert_eq!(stack.pop(), None);
+    }
+
+
+    fn maximum_tree_depth(nodes: &[Node]) -> u32 {
+        if nodes.is_empty() {
+            return 0;
+        }
+        let mut pending = vec![(0usize, 0u32)];
+        let mut maximum = 0u32;
+        while let Some((index, depth)) = pending.pop() {
+            maximum = maximum.max(depth);
+            let node = &nodes[index];
+            if node.count == 0 {
+                let left = node.first as usize;
+                pending.push((left, depth + 1));
+                pending.push((left + 1, depth + 1));
+            }
+        }
+        maximum
+    }
+
+    #[test]
+    fn gpu_bvh_depth_fits_shader_stack_without_dropping_triangles() {
+        // Centroids clustered toward one end produce a deliberately skewed
+        // SAH tree. Its deepest tail must become a larger leaf, not overflow
+        // the fixed traversal stack or omit any source triangle.
+        let triangle_count = 4096usize;
+        let bounds = (0..triangle_count)
+            .map(|i| {
+                let x = (i as f32 / triangle_count as f32).powi(4);
+                TriangleBounds {
+                    min: Vec3::new(x, 0.0, 0.0),
+                    max: Vec3::new(x + 1e-5, 1e-5, 1e-5),
+                }
+            })
+            .collect();
+        let (nodes, mut order) = Bvh::build_bounds(bounds);
+        let depth = maximum_tree_depth(&nodes);
+        assert!(
+            depth <= MAX_GPU_TRAVERSAL_DEPTH,
+            "BVH depth {depth} exceeds GPU traversal limit {MAX_GPU_TRAVERSAL_DEPTH}",
+        );
+        assert_eq!(order.len(), triangle_count);
+        order.sort_unstable();
+        assert_eq!(order, (0..triangle_count as u32).collect::<Vec<_>>());
     }
 
     #[test]
