@@ -915,7 +915,9 @@ fn cs_occlusion(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (h.tri == NONE) {
             open += 1.0;
             cav_open += 1.0;
-            bent += d;
+            if (!ao_only) {
+                bent += d;
+            }
         } else if (h.t > u.b.z) {
             cav_open += 1.0;
         }
@@ -936,8 +938,6 @@ fn cs_occlusion(@builtin(global_invocation_id) gid: vec3<u32>) {
         ao = 0.0;
         cavity = 0.0;
     }
-    let bent_n = select(n, normalize(bent), dot(bent, bent) > 1e-8);
-
     // Thickness: how far rays travel through the inside of the mesh.
     let th_n = u32(u.b.w);
     let th_d = max(u.c.x, 1e-4);
@@ -967,7 +967,10 @@ fn cs_occlusion(@builtin(global_invocation_id) gid: vec3<u32>) {
     let sky = select(1.0, sky_open / f32(sky_n), sky_n > 0u);
 
     textureStore(occ_w, c, vec4<f32>(ao, cavity, thickness, sky));
-    textureStore(bent_w, c, vec4<f32>(bent_n * 0.5 + 0.5, 1.0));
+    if (!ao_only) {
+        let bent_n = select(n, normalize(bent), dot(bent, bent) > 1e-8);
+        textureStore(bent_w, c, vec4<f32>(bent_n * 0.5 + 0.5, 1.0));
+    }
 }
 
 const BURY_RAYS: u32 = 9u;
