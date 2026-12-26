@@ -884,6 +884,7 @@ fn cs_occlusion(@builtin(global_invocation_id) gid: vec3<u32>) {
     // AO and Cavity need visibility booleans, not the nearest hit distance.
     // Ask the BVH for any hit within AO first; only rays blocked beyond the
     // shorter Cavity range need a second, tightly bounded query.
+    let cavity_enabled = (u32(u.g.y + 0.5) & (1u << 2u)) != 0u;
     let cavity_limit = min(u.b.z, u.b.y);
     // intersect() uses a strict t < tmax test. When Cavity is shorter than
     // AO, advance by one representable float so a hit exactly at the legacy
@@ -907,6 +908,12 @@ fn cs_occlusion(@builtin(global_invocation_id) gid: vec3<u32>) {
             open += 1.0;
             cav_open += 1.0;
             bent += d;
+        } else if (!cavity_enabled) {
+            // Preserve the AO-only channel's legacy, unused Cavity value
+            // without paying for a second BVH traversal.
+            if (ao_hit.t > u.b.z) {
+                cav_open += 1.0;
+            }
         } else if (ao_hit.t > cavity_limit) {
             let cavity_hit = intersect(o, d, cavity_query_limit, true);
             if (cavity_hit.tri == NONE) {
