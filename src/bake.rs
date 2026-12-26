@@ -4173,6 +4173,7 @@ mod vertex_color_id_source_tests {
     use crate::mesh::Primitive;
     use glam::Vec3;
     use std::collections::HashMap;
+    use std::sync::Arc;
 
     #[test]
     fn bake_id_regions_use_the_shared_high_cardinality_vertex_palette() {
