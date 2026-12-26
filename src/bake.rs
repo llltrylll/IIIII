@@ -3936,7 +3936,7 @@ pub(crate) mod tests {
         let mut scene = prepare(mesh, settings, 0).expect("bake source");
         let baker = GpuBaker::new(device);
         let ctx = egui::Context::default();
-        let mut run = baker.start_owned(device, queue, &gpu_mesh, &mut scene, settings, res);
+        let mut run = baker.start_owned(device, queue, &gpu_mesh, &mut scene, settings, res, false);
         let maps = loop {
             if let Some(maps) = baker.pump(&mut run, device, queue, &ctx) {
                 break maps;
