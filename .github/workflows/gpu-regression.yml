@@ -111,6 +111,12 @@ jobs:
           WGPU_BACKEND: gl
           LIBGL_ALWAYS_SOFTWARE: "1"
 
+      - name: OpenGL bake - AO on an open plane has no self-occlusion
+        run: "xvfb-run -a cargo test --locked --bin material_painter bake::tests::gl_adapter_ao_open_plane_has_no_self_occlusion -- --ignored --exact --nocapture --test-threads 1"
+        env:
+          WGPU_BACKEND: gl
+          LIBGL_ALWAYS_SOFTWARE: "1"
+
       - name: Vulkan bake - open plane has no self-occlusion
         run: "cargo test --locked --bin material_painter bake::tests::bake_open_plane_has_no_self_occlusion -- --ignored --exact --nocapture --test-threads 1"
 

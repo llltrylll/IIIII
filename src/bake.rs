@@ -3806,6 +3806,47 @@ pub(crate) mod tests {
         assert!(mean >= 0.995, "an isolated open plane should remain fully exposed: mean AO {mean}");
     }
 
+    /// Runs the open-sheet AO regression through the adapter-specific
+    /// OpenGL path, including the bounded tile scheduler used on Windows.
+    #[test]
+    #[ignore]
+    fn gl_adapter_ao_open_plane_has_no_self_occlusion() {
+        let (_instance, adapter, device, queue) = gpu_with_adapter();
+        assert_eq!(adapter.get_info().backend, wgpu::Backend::Gl, "expected an OpenGL adapter");
+        let mesh = Primitive::Plane.build();
+        let gpu_mesh = GpuMesh::new(&device, &mesh);
+        let mut settings = BakeSettings::default();
+        settings.apply_quality(Quality::Draft);
+        settings.maps = 1 << 0;
+        let mut scene = prepare(&mesh, &settings, 0).expect("OpenGL AO bake preparation");
+        let baker = GpuBaker::new_for_adapter(&device, &adapter);
+        let mut run = baker.start_owned(&device, &queue, &gpu_mesh, &mut scene, &settings, 64);
+        let ctx = egui::Context::default();
+        let maps = loop {
+            if let Some(maps) = baker.pump(&mut run, &device, &queue, &ctx) {
+                break maps;
+            }
+            device.poll(wgpu::PollType::wait_indefinitely()).expect("OpenGL AO bake poll");
+        };
+        device.poll(wgpu::PollType::wait_indefinitely()).expect("OpenGL AO bake completion");
+
+        let low_position = read_texture(&device, &queue, &run.low[0]);
+        let ao_texture = read_texture(&device, &queue, &maps.maps[0]);
+        let ao: Vec<f32> = low_position
+            .chunks_exact(16)
+            .zip(ao_texture.chunks_exact(4))
+            .filter_map(|(position, ao)| {
+                let inside = f32::from_le_bytes(position[12..16].try_into().ok()?) > 0.75;
+                inside.then_some(ao[0] as f32 / 255.0)
+            })
+            .collect();
+        assert!(!ao.is_empty(), "OpenGL plane produced no AO texels");
+        let minimum = ao.iter().copied().fold(1.0f32, f32::min);
+        let mean = ao.iter().sum::<f32>() / ao.len() as f32;
+        assert!(minimum >= 0.98, "OpenGL AO self-occluded an isolated plane: minimum {minimum}");
+        assert!(mean >= 0.995, "OpenGL AO should leave an isolated plane fully exposed: mean {mean}");
+    }
+
     /// Maps left out of the bake come out neutral and are reported missing.
     #[test]
     #[ignore]
