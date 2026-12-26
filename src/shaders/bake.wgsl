@@ -1336,10 +1336,13 @@ fn cs_denoise(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (!in_bounds(c)) {
         return;
     }
+    let ao_only = (u32(u.g.w + 0.5) & 16u) != 0u;
     let sp = textureLoad(surf_pos, c, 0);
     if (sp.w < 0.0) {
         textureStore(occ_w, c, textureLoad(occ_t, c, 0));
-        textureStore(bent_w, c, textureLoad(bent_t, c, 0));
+        if (!ao_only) {
+            textureStore(bent_w, c, textureLoad(bent_t, c, 0));
+        }
         return;
     }
     let step = i32(u.e.z);
@@ -1370,18 +1373,24 @@ fn cs_denoise(@builtin(global_invocation_id) gid: vec3<u32>) {
             let wp = exp(-plane * plane * 4.0);
             let w = kernel[dx + 2] * kernel[dy + 2] * wn * wp;
             occ += textureLoad(occ_t, q, 0) * w;
-            bent += (textureLoad(bent_t, q, 0).xyz * 2.0 - 1.0) * w;
+            if (!ao_only) {
+                bent += (textureLoad(bent_t, q, 0).xyz * 2.0 - 1.0) * w;
+            }
             wsum += w;
         }
     }
     if (wsum < 1e-6) {
         textureStore(occ_w, c, textureLoad(occ_t, c, 0));
-        textureStore(bent_w, c, textureLoad(bent_t, c, 0));
+        if (!ao_only) {
+            textureStore(bent_w, c, textureLoad(bent_t, c, 0));
+        }
         return;
     }
-    let bn = select(n0, normalize(bent), dot(bent, bent) > 1e-8);
     textureStore(occ_w, c, occ / wsum);
-    textureStore(bent_w, c, vec4<f32>(bn * 0.5 + 0.5, 1.0));
+    if (!ao_only) {
+        let bn = select(n0, normalize(bent), dot(bent, bent) > 1e-8);
+        textureStore(bent_w, c, vec4<f32>(bn * 0.5 + 0.5, 1.0));
+    }
 }
 
 // ------------------------------------------------------------------ custom maps
