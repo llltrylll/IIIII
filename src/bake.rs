@@ -1904,7 +1904,7 @@ impl BakeReport {
             from_cache: ao_report.from_cache,
             started: ao_report.started.clone(),
             // The engine adopts the merged report before GPU completion; share
-            // these atomics so the eventual timing and coverage remain observable.
+            // these shared atomics let the GPU completion callback publish final timing and coverage.
             gpu_seconds: Arc::clone(&ao_report.gpu_seconds),
             finished: Arc::clone(&ao_report.finished),
             valid_texels: Arc::clone(&ao_report.valid_texels),
