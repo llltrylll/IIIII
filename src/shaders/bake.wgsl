@@ -612,16 +612,12 @@ fn cs_surface(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (!in_bounds(c)) {
         return;
     }
-    let flags = u32(u.g.w + 0.5);
-    let ao_only = (flags & 16u) != 0u;
     let lp = textureLoad(low_pos, c, 0);
     if (lp.w < 0.25) {
         textureStore(surf_pos_w, c, vec4<f32>(0.0, 0.0, 0.0, -1.0));
         textureStore(surf_nrm_w, c, vec4<f32>(0.0, 1.0, 0.0, 0.5));
-        if (!ao_only) {
-            textureStore(map_d_w, c, vec4<f32>(0.0, 0.0, 0.5, 0.0));
-            textureStore(map_e_w, c, vec4<f32>(0.0, 0.0, 0.0, 1.0));
-        }
+        textureStore(map_d_w, c, vec4<f32>(0.0, 0.0, 0.5, 0.0));
+        textureStore(map_e_w, c, vec4<f32>(0.0, 0.0, 0.0, 1.0));
         textureStore(surf_geo_w, c, vec4<f32>(0.0, 1.0, 0.0, -1.0));
         textureStore(surf_curv_w, c, vec4<f32>(0.0));
         return;
@@ -644,6 +640,7 @@ fn cs_surface(@builtin(global_invocation_id) gid: vec3<u32>) {
     let own_tri = select(NONE, u32(abs(tg.w) + 0.5) - 2u, low_only && abs(tg.w) > 1.5);
     let use_cage = u.f.z > 0.5 && !low_only;
     let cage_center = textureLoad(cage_pos, c, 0).xyz;
+    let flags = u32(u.g.w + 0.5);
     let built_cage = (flags & 1u) != 0u;
 
     // A low-poly-only bake projects the low poly onto itself: its normal map
@@ -798,21 +795,19 @@ fn cs_surface(@builtin(global_invocation_id) gid: vec3<u32>) {
     var geo = vec4<f32>(nh, -1.0);
     if (center_tri != NONE) {
         let pi = bake_triangles[center_tri].metadata[0];
-        if (!ao_only) {
-            let part = parts[pi];
-            prand = part.x;
-            pgrad = clamp((center_pos.y - part.y) / max(part.z, 1e-5), 0.0, 1.0);
-            let bary = vec3<f32>(1.0 - center_bary.x - center_bary.y, center_bary.x, center_bary.y);
-            if (arrayLength(&tri_vcolor) > 1u) {
-                idc = tri_vcolor[center_tri * 3u].xyz * bary.x
-                    + tri_vcolor[center_tri * 3u + 1u].xyz * bary.y
-                    + tri_vcolor[center_tri * 3u + 2u].xyz * bary.z;
-            } else {
-                // Mesh-part and material IDs are constant over each triangle.
-                // The ID index is stored in corner 1's position.w.
-                let id_index = bake_triangles[center_tri].metadata[1];
-                idc = ids[id_index].xyz;
-            }
+        let part = parts[pi];
+        prand = part.x;
+        pgrad = clamp((center_pos.y - part.y) / max(part.z, 1e-5), 0.0, 1.0);
+        let bary = vec3<f32>(1.0 - center_bary.x - center_bary.y, center_bary.x, center_bary.y);
+        if (arrayLength(&tri_vcolor) > 1u) {
+            idc = tri_vcolor[center_tri * 3u].xyz * bary.x
+                + tri_vcolor[center_tri * 3u + 1u].xyz * bary.y
+                + tri_vcolor[center_tri * 3u + 2u].xyz * bary.z;
+        } else {
+            // Mesh-part and material IDs are constant over each triangle.
+            // The ID index is stored in corner 1's position.w.
+            let id_index = bake_triangles[center_tri].metadata[1];
+            idc = ids[id_index].xyz;
         }
         geo = vec4<f32>(hit_geo_normal(center_tri, center_n), f32(pi));
     }
@@ -822,17 +817,13 @@ fn cs_surface(@builtin(global_invocation_id) gid: vec3<u32>) {
     textureStore(surf_pos_w, c, vec4<f32>(center_pos, pgrad));
     textureStore(surf_nrm_w, c, vec4<f32>(nh, prand));
     textureStore(surf_geo_w, c, geo);
-    if (!ao_only) {
-        textureStore(map_d_w, c, vec4<f32>(ts.x, ts.y, clamp(0.5 + height / (2.0 * range), 0.0, 1.0), missed));
-        textureStore(map_e_w, c, vec4<f32>(idc, 1.0));
-    }
+    textureStore(map_d_w, c, vec4<f32>(ts.x, ts.y, clamp(0.5 + height / (2.0 * range), 0.0, 1.0), missed));
+    textureStore(map_e_w, c, vec4<f32>(idc, 1.0));
     var kv = 0.0;
     var tri_size = 0.0;
     if (center_tri != NONE) {
-        if (!ao_only) {
-            let b = vec3<f32>(1.0 - center_bary.x - center_bary.y, center_bary.x, center_bary.y);
-            kv = dot(b, vec3<f32>(tri_curvature(center_tri, 0u), tri_curvature(center_tri, 1u), tri_curvature(center_tri, 2u)));
-        }
+        let b = vec3<f32>(1.0 - center_bary.x - center_bary.y, center_bary.x, center_bary.y);
+        kv = dot(b, vec3<f32>(tri_curvature(center_tri, 0u), tri_curvature(center_tri, 1u), tri_curvature(center_tri, 2u)));
         let p0 = tri_position(center_tri, 0u);
         let p1 = tri_position(center_tri, 1u);
         let p2 = tri_position(center_tri, 2u);
@@ -849,14 +840,10 @@ fn cs_occlusion(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (!in_bounds(c)) {
         return;
     }
-    let flags = u32(u.g.w + 0.5);
-    let ao_only = (flags & 16u) != 0u;
     let sp = textureLoad(surf_pos, c, 0);
     if (sp.w < 0.0) {
         textureStore(occ_w, c, vec4<f32>(1.0));
-        if (!ao_only) {
-            textureStore(bent_w, c, vec4<f32>(0.5, 1.0, 0.5, 1.0));
-        }
+        textureStore(bent_w, c, vec4<f32>(0.5, 1.0, 0.5, 1.0));
         return;
     }
     let p = sp.xyz;
@@ -901,6 +888,7 @@ fn cs_occlusion(@builtin(global_invocation_id) gid: vec3<u32>) {
     // A hit within the active cutoff is sufficient to close the requested
     // visibility map(s) for this ray. When Cavity is disabled the host sets
     // this to AO distance, so any in-range hit is enough for AO.
+    let flags = u32(u.g.w + 0.5);
     early_hit_distance = select(u.b.z, u.b.y, (flags & 8u) != 0u);
     for (var i = 0u; i < ao_n; i++) {
         let r = hammersley(i, ao_n, shift_ao);
@@ -915,9 +903,7 @@ fn cs_occlusion(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (h.tri == NONE) {
             open += 1.0;
             cav_open += 1.0;
-            if (!ao_only) {
-                bent += d;
-            }
+            bent += d;
         } else if (h.t > u.b.z) {
             cav_open += 1.0;
         }
@@ -938,6 +924,8 @@ fn cs_occlusion(@builtin(global_invocation_id) gid: vec3<u32>) {
         ao = 0.0;
         cavity = 0.0;
     }
+    let bent_n = select(n, normalize(bent), dot(bent, bent) > 1e-8);
+
     // Thickness: how far rays travel through the inside of the mesh.
     let th_n = u32(u.b.w);
     let th_d = max(u.c.x, 1e-4);
@@ -967,10 +955,7 @@ fn cs_occlusion(@builtin(global_invocation_id) gid: vec3<u32>) {
     let sky = select(1.0, sky_open / f32(sky_n), sky_n > 0u);
 
     textureStore(occ_w, c, vec4<f32>(ao, cavity, thickness, sky));
-    if (!ao_only) {
-        let bent_n = select(n, normalize(bent), dot(bent, bent) > 1e-8);
-        textureStore(bent_w, c, vec4<f32>(bent_n * 0.5 + 0.5, 1.0));
-    }
+    textureStore(bent_w, c, vec4<f32>(bent_n * 0.5 + 0.5, 1.0));
 }
 
 const BURY_RAYS: u32 = 9u;
@@ -1113,18 +1098,12 @@ fn cs_occ_smooth(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (!in_bounds(c)) {
         return;
     }
-    let ao_only = (u32(u.g.w + 0.5) & 16u) != 0u;
     let s = smooth_center(c);
     let o0 = textureLoad(occ_t, c, 0);
-    var b0 = vec4<f32>(0.0);
-    if (!ao_only) {
-        b0 = textureLoad(bent_t, c, 0);
-    }
+    let b0 = textureLoad(bent_t, c, 0);
     if (!s.ok) {
         textureStore(occ_w, c, o0);
-        if (!ao_only) {
-            textureStore(bent_w, c, b0);
-        }
+        textureStore(bent_w, c, b0);
         return;
     }
     // Half a triangle (rays follow a coarse mesh's facets), but at most a
@@ -1151,9 +1130,7 @@ fn cs_occ_smooth(@builtin(global_invocation_id) gid: vec3<u32>) {
             if (dx == 0 && dy == 0) {
                 occ += o0 * k;
                 osum += vec4<f32>(k);
-                if (!ao_only) {
-                    bent += (b0.xyz * 2.0 - 1.0) * k;
-                }
+                bent += (b0.xyz * 2.0 - 1.0) * k;
                 continue;
             }
             let off = length(vec2<f32>(f32(dx), f32(dy))) * f32(step);
@@ -1168,16 +1145,12 @@ fn cs_occ_smooth(@builtin(global_invocation_id) gid: vec3<u32>) {
             let w = gate * g * k;
             occ += textureLoad(occ_t, q, 0) * w;
             osum += w;
-            if (!ao_only) {
-                bent += (textureLoad(bent_t, q, 0).xyz * 2.0 - 1.0) * w.x;
-            }
+            bent += (textureLoad(bent_t, q, 0).xyz * 2.0 - 1.0) * w.x;
         }
     }
+    let bn = select(s.n, normalize(bent), dot(bent, bent) > 1e-8);
     textureStore(occ_w, c, occ / osum);
-    if (!ao_only) {
-        let bn = select(s.n, normalize(bent), dot(bent, bent) > 1e-8);
-        textureStore(bent_w, c, vec4<f32>(bn * 0.5 + 0.5, b0.w));
-    }
+    textureStore(bent_w, c, vec4<f32>(bn * 0.5 + 0.5, b0.w));
 }
 
 // ------------------------------------------------------------------ edge / crease distance
@@ -1348,13 +1321,10 @@ fn cs_denoise(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (!in_bounds(c)) {
         return;
     }
-    let ao_only = (u32(u.g.w + 0.5) & 16u) != 0u;
     let sp = textureLoad(surf_pos, c, 0);
     if (sp.w < 0.0) {
         textureStore(occ_w, c, textureLoad(occ_t, c, 0));
-        if (!ao_only) {
-            textureStore(bent_w, c, textureLoad(bent_t, c, 0));
-        }
+        textureStore(bent_w, c, textureLoad(bent_t, c, 0));
         return;
     }
     let step = i32(u.e.z);
@@ -1385,24 +1355,18 @@ fn cs_denoise(@builtin(global_invocation_id) gid: vec3<u32>) {
             let wp = exp(-plane * plane * 4.0);
             let w = kernel[dx + 2] * kernel[dy + 2] * wn * wp;
             occ += textureLoad(occ_t, q, 0) * w;
-            if (!ao_only) {
-                bent += (textureLoad(bent_t, q, 0).xyz * 2.0 - 1.0) * w;
-            }
+            bent += (textureLoad(bent_t, q, 0).xyz * 2.0 - 1.0) * w;
             wsum += w;
         }
     }
     if (wsum < 1e-6) {
         textureStore(occ_w, c, textureLoad(occ_t, c, 0));
-        if (!ao_only) {
-            textureStore(bent_w, c, textureLoad(bent_t, c, 0));
-        }
+        textureStore(bent_w, c, textureLoad(bent_t, c, 0));
         return;
     }
+    let bn = select(n0, normalize(bent), dot(bent, bent) > 1e-8);
     textureStore(occ_w, c, occ / wsum);
-    if (!ao_only) {
-        let bn = select(n0, normalize(bent), dot(bent, bent) > 1e-8);
-        textureStore(bent_w, c, vec4<f32>(bn * 0.5 + 0.5, 1.0));
-    }
+    textureStore(bent_w, c, vec4<f32>(bn * 0.5 + 0.5, 1.0));
 }
 
 // ------------------------------------------------------------------ custom maps
@@ -1716,37 +1680,28 @@ fn cs_pack(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (!in_bounds(c)) {
         return;
     }
-    let ao_only = (u32(u.g.w + 0.5) & 16u) != 0u;
     let sp = textureLoad(surf_pos, c, 0);
     if (sp.w < 0.0) {
         textureStore(map_a_w, c, vec4<f32>(1.0, 0.5, 1.0, 1.0));
-        if (!ao_only) {
-            textureStore(map_b_w, c, vec4<f32>(1.0, 1.0, 1.0, 0.5));
-            textureStore(map_c_w, c, vec4<f32>(0.5, 1.0, 0.5, 0.5));
-        }
+        textureStore(map_b_w, c, vec4<f32>(1.0, 1.0, 1.0, 0.5));
+        textureStore(map_c_w, c, vec4<f32>(0.5, 1.0, 0.5, 0.5));
         return;
     }
     let occ = textureLoad(occ_t, c, 0);
-    var curv = 0.5;
-    var edge = 1.0;
-    var crease = 1.0;
-    var part_random = 0.5;
-    if (!ao_only) {
-        let k = textureLoad(curv_t, c, 0).x;
-        let ed = textureLoad(edge_t, c, 0);
-        let sn = textureLoad(surf_nrm, c, 0);
-        let emax = max(u.d.y, 1e-5);
-        // Curvature from the surface, plus thin lines along hard edges that the
-        // texel-space estimate can't see (flat faces meeting at a split normal).
-        let line = max(u.c.w, 1.0) * texel_size(c, textureLoad(low_pos, c, 0).xyz);
-        let convex = 1.0 - smoothstep(0.0, line, ed.z);
-        let concave = 1.0 - smoothstep(0.0, line, ed.w);
-        let ks = k * u.d.z;
-        curv = 0.5 + 0.5 * clamp(max(max(ks, 0.0), convex) - max(max(-ks, 0.0), concave), -1.0, 1.0);
-        edge = clamp(ed.x / emax, 0.0, 1.0);
-        crease = clamp(ed.y / emax, 0.0, 1.0);
-        part_random = sn.w;
-    }
+    let bent = textureLoad(bent_t, c, 0);
+    let k = textureLoad(curv_t, c, 0).x;
+    let ed = textureLoad(edge_t, c, 0);
+    let sn = textureLoad(surf_nrm, c, 0);
+    let emax = max(u.d.y, 1e-5);
+    // Curvature from the surface, plus thin lines along hard edges that the
+    // texel-space estimate can't see (flat faces meeting at a split normal).
+    let line = max(u.c.w, 1.0) * texel_size(c, textureLoad(low_pos, c, 0).xyz);
+    let convex = 1.0 - smoothstep(0.0, line, ed.z);
+    let concave = 1.0 - smoothstep(0.0, line, ed.w);
+    let ks = k * u.d.z;
+    var curv = 0.5 + 0.5 * clamp(max(max(ks, 0.0), convex) - max(max(-ks, 0.0), concave), -1.0, 1.0);
+    var edge = clamp(ed.x / emax, 0.0, 1.0);
+    var crease = clamp(ed.y / emax, 0.0, 1.0);
     // Maps left out of the bake are neutral: nothing occluded, flat, far
     // from any edge.
     let baked = u32(u.g.y);
@@ -1759,9 +1714,6 @@ fn cs_pack(@builtin(global_invocation_id) gid: vec3<u32>) {
     if ((baked & 32u) == 0u) { edge = 1.0; }
     if ((baked & 64u) == 0u) { crease = 1.0; }
     textureStore(map_a_w, c, vec4<f32>(o.x, curv, o.y, o.z));
-    if (!ao_only) {
-        textureStore(map_b_w, c, vec4<f32>(o.w, edge, crease, part_random));
-        let bent = textureLoad(bent_t, c, 0);
-        textureStore(map_c_w, c, vec4<f32>(bent.xyz, sp.w));
-    }
+    textureStore(map_b_w, c, vec4<f32>(o.w, edge, crease, sn.w));
+    textureStore(map_c_w, c, vec4<f32>(bent.xyz, sp.w));
 }
