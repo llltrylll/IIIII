@@ -1330,6 +1330,15 @@ fn cs_denoise(@builtin(global_invocation_id) gid: vec3<u32>) {
     let step = i32(u.e.z);
     let p0 = sp.xyz;
     let n0 = textureLoad(surf_nrm, c, 0).xyz;
+    // A projected texel without a source part has no safe neighborhood to
+    // denoise against. Keep its ray result rather than blending unrelated
+    // fallback texels together.
+    let part0 = textureLoad(surf_geo, c, 0).w;
+    if (part0 < 0.0) {
+        textureStore(occ_w, c, textureLoad(occ_t, c, 0));
+        textureStore(bent_w, c, textureLoad(bent_t, c, 0));
+        return;
+    }
     let texel = texel_size(c, textureLoad(low_pos, c, 0).xyz);
     let kernel = array<f32, 5>(0.0625, 0.25, 0.375, 0.25, 0.0625);
     var occ = vec4<f32>(0.0);
@@ -1342,7 +1351,7 @@ fn cs_denoise(@builtin(global_invocation_id) gid: vec3<u32>) {
                 continue;
             }
             let qp = textureLoad(surf_pos, q, 0);
-            if (qp.w < 0.0) {
+            if (qp.w < 0.0 || textureLoad(surf_geo, q, 0).w != part0) {
                 continue;
             }
             let expect = length(vec2<f32>(f32(dx), f32(dy))) * f32(step) * texel;
