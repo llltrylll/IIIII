@@ -2153,6 +2153,7 @@ const DILATE: u32 = 16;
 pub struct BakeRun {
     res: u32,
     uniform: BakeUniform,
+    ao_only: bool,
     low: [Tex; 3],
     surf_pos: Tex,
     surf_nrm: Tex,
@@ -2647,7 +2648,7 @@ impl GpuBaker {
     ) -> BakeRun {
         let started = Instant::now();
         let uploads = SceneUploads::borrowed(device, scene);
-        self.start_uploaded(device, queue, mesh, scene, settings, res, uploads, started)
+        self.start_uploaded(device, queue, mesh, scene, settings, res, uploads, started, false)
     }
 
     /// Bake a prepared scene that can release its CPU arrays after each upload.
@@ -2660,10 +2661,11 @@ impl GpuBaker {
         scene: &mut PreparedScene,
         settings: &BakeSettings,
         res: u32,
+        ao_only: bool,
     ) -> BakeRun {
         let started = Instant::now();
         let uploads = SceneUploads::owned(device, scene);
-        self.start_uploaded(device, queue, mesh, scene, settings, res, uploads, started)
+        self.start_uploaded(device, queue, mesh, scene, settings, res, uploads, started, ao_only)
     }
 
     fn start_uploaded(
@@ -2676,6 +2678,7 @@ impl GpuBaker {
         res: u32,
         uploads: SceneUploads,
         started: Instant,
+        ao_only: bool,
     ) -> BakeRun {
         let SceneUploads {
             nodes, bake_vertices, bake_triangles, tri_vcolor, parts, ids, seg_nodes, segs,
@@ -2697,6 +2700,7 @@ impl GpuBaker {
             | wgpu::TextureUsages::COPY_DST
             | wgpu::TextureUsages::RENDER_ATTACHMENT;
         let t = |label: &str, f: F| Tex::new_without_srgb_view(device, label, res, res, f, storage_usage);
+        let t_small = |label: &str, f: F| Tex::new_without_srgb_view(device, label, 1, 1, f, storage_usage);
         let rt = |label: &str, f: F| Tex::new_without_srgb_view(device, label, res, res, f, uv_usage);
         let low = [rt("bake pos", self.uv_pos_format), rt("bake nrm", F::Rgba16Float), rt("bake tan", self.uv_tan_format)];
         let tmp = [rt("bake pos 2", self.uv_pos_format), rt("bake nrm 2", F::Rgba16Float), rt("bake tan 2", self.uv_tan_format)];
@@ -2792,9 +2796,9 @@ impl GpuBaker {
             // (see `world_seed` in bake.wgsl).
             g: [
                 height_range(s.front, s.rear * if s.builds_cage() { scene.cage_reach / s.front.max(1e-6) } else { 1.0 }, cage.is_some().then_some(scene.cage_reach)),
-                s.baked_maps() as f32,
+                if ao_only { 1.0 } else { s.baked_maps() as f32 },
                 2.0 * scene.uv_scale / res as f32,
-                (u32::from(s.builds_cage()) | u32::from(s.ignore_backfaces) << 1 | u32::from(s.fill_misses) << 2 | s.ao_only_cutoff_flag()) as f32,
+                (u32::from(s.builds_cage()) | u32::from(s.ignore_backfaces) << 1 | u32::from(s.fill_misses) << 2 | s.ao_only_cutoff_flag() | (u32::from(ao_only) << 4)) as f32,
             ],
             cust: [[0.0; 4]; CUSTOM_PER_TEXTURE * 3],
         };
@@ -2809,12 +2813,14 @@ impl GpuBaker {
         let surf_nrm = t("surface nrm", F::Rgba16Float);
         let surf_geo = t("surface geo", F::Rgba32Float);
         let surf_curv = t("surface curvature", self.surface_curv_format);
+        // AO replacement consumes only map A. Other maps become 1x1 sinks
+        // for this selective job; shader branches below suppress their writes.
         let maps = [
             t("map A", MAP_FORMATS[0]),
-            t("map B", MAP_FORMATS[1]),
-            t("map C", MAP_FORMATS[2]),
-            t("map D", MAP_FORMATS[3]),
-            t("map E", MAP_FORMATS[4]),
+            if ao_only { t_small("map B", MAP_FORMATS[1]) } else { t("map B", MAP_FORMATS[1]) },
+            if ao_only { t_small("map C", MAP_FORMATS[2]) } else { t("map C", MAP_FORMATS[2]) },
+            if ao_only { t_small("map D", MAP_FORMATS[3]) } else { t("map D", MAP_FORMATS[3]) },
+            if ao_only { t_small("map E", MAP_FORMATS[4]) } else { t("map E", MAP_FORMATS[4]) },
         ];
         let groups = settings.baked_custom().len().div_ceil(CUSTOM_PER_TEXTURE);
         let custom: Vec<_> = (0..groups).map(|g| (t("custom maps", CUSTOM_FORMAT), settings.custom_uniform(g))).collect();
@@ -2866,7 +2872,7 @@ impl GpuBaker {
             id_regions: scene.id_regions.clone(),
             matched_names: scene.matched_names,
             used_cage: cage_vertices.is_some(),
-            baked: settings.baked_maps(),
+            baked: if ao_only { 1 } else { settings.baked_maps() },
             custom: settings.baked_custom().iter().map(|c| c.id).collect(),
             from_cache: false,
             // Measure the entire GPU-side bake pipeline from the first buffer
@@ -2922,13 +2928,14 @@ impl GpuBaker {
         BakeRun {
             res,
             uniform,
+            ao_only,
             low,
             surf_pos,
             surf_nrm,
             surf_geo,
             surf_curv,
             occ: t("occlusion", F::Rgba8Unorm),
-            bent: t("bent normal", F::Rgba8Unorm),
+            bent: if ao_only { t_small("bent normal", F::Rgba8Unorm) } else { t("bent normal", F::Rgba8Unorm) },
             maps: Some(maps),
             custom,
             nodes,
@@ -3051,17 +3058,20 @@ impl GpuBaker {
             | wgpu::TextureUsages::COPY_SRC
             | wgpu::TextureUsages::COPY_DST
             | wgpu::TextureUsages::STORAGE_BINDING;
-        let curv = Tex::new_without_srgb_view(device, "curvature", res, res, F::Rgba16Float, usage);
-        let jfa = [
-            Tex::new_without_srgb_view(device, "jfa a", res, res, F::Rgba32Float, usage),
-            Tex::new_without_srgb_view(device, "jfa b", res, res, F::Rgba32Float, usage),
-        ];
         let ubuf = Self::uniform_buffer(device, &run.uniform);
         let mut encoder = device.create_command_encoder(&Default::default());
-        let edges = Tex::new_without_srgb_view(device, "edge distance", res, res, F::Rgba16Float, usage);
-        // Curvature seeds the edge search, so the three are baked together.
         let baked = run.uniform.g[1] as u32;
+        let mut curv_for_pack: Option<Tex> = None;
+        let mut edges_for_pack: Option<Tex> = None;
+        // AO-only updates do not consume these maps; do not reserve their
+        // full-resolution curvature, JFA and edge-distance intermediates.
         if baked & 0b110_0010 != 0 {
+            let curv = Tex::new_without_srgb_view(device, "curvature", res, res, F::Rgba16Float, usage);
+            let jfa = [
+                Tex::new_without_srgb_view(device, "jfa a", res, res, F::Rgba32Float, usage),
+                Tex::new_without_srgb_view(device, "jfa b", res, res, F::Rgba32Float, usage),
+            ];
+            let edges = Tex::new_without_srgb_view(device, "edge distance", res, res, F::Rgba16Float, usage);
         let g = Self::group(
             device,
             &self.curvature.1,
@@ -3127,8 +3137,12 @@ impl GpuBaker {
             ],
         );
         Self::dispatch(&mut encoder, &self.edges.0, &g, res, res);
+            curv_for_pack = Some(curv);
+            edges_for_pack = Some(edges);
         }
 
+        let curv_for_pack = curv_for_pack.as_ref().unwrap_or(&run.surf_nrm);
+        let edges_for_pack = edges_for_pack.as_ref().unwrap_or(&run.surf_nrm);
         // A-trous iterations (spacing 1, 2, 4, 8) ping-pong through a scratch
         // pair, ending back in the maps; the edge-stopping weights keep real
         // detail. Noise falls as 1/sqrt(rays), so more rays need fewer, and
@@ -3137,7 +3151,14 @@ impl GpuBaker {
         let passes = denoise_passes(run.uniform.b[0] as u32);
         let scratch = [
             Tex::new_without_srgb_view(device, "occlusion 2", res, res, F::Rgba8Unorm, usage),
-            Tex::new_without_srgb_view(device, "bent normal 2", res, res, F::Rgba8Unorm, usage),
+            Tex::new_without_srgb_view(
+                device,
+                "bent normal 2",
+                if run.ao_only { 1 } else { res },
+                if run.ao_only { 1 } else { res },
+                F::Rgba8Unorm,
+                usage,
+            ),
         ];
         for i in 0..passes {
             let (src_occ, src_bent, dst_occ, dst_bent) = if i % 2 == 0 {
@@ -3166,7 +3187,9 @@ impl GpuBaker {
         }
         if passes % 2 == 1 {
             encoder.copy_texture_to_texture(scratch[0].copy_info(), run.occ.copy_info(), run.occ.extent());
-            encoder.copy_texture_to_texture(scratch[1].copy_info(), run.bent.copy_info(), run.bent.extent());
+            if !run.ao_only {
+                encoder.copy_texture_to_texture(scratch[1].copy_info(), run.bent.copy_info(), run.bent.extent());
+            }
         }
         // Rays follow the facets of a coarse mesh; smooth at triangle scale.
         Self::smooth_passes(
@@ -3193,10 +3216,10 @@ impl GpuBaker {
                 (1, v(&run.low[0])),
                 (13, v(&run.surf_pos)),
                 (14, v(&run.surf_nrm)),
-                (18, v(&curv)),
+                (18, v(curv_for_pack)),
                 (21, v(&run.occ)),
                 (22, v(&run.bent)),
-                (32, v(&edges)),
+                (32, v(edges_for_pack)),
                 (23, v(&maps[0])),
                 (24, v(&maps[1])),
                 (25, v(&maps[2])),
