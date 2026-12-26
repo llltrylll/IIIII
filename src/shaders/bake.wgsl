@@ -849,10 +849,14 @@ fn cs_occlusion(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (!in_bounds(c)) {
         return;
     }
+    let flags = u32(u.g.w + 0.5);
+    let ao_only = (flags & 16u) != 0u;
     let sp = textureLoad(surf_pos, c, 0);
     if (sp.w < 0.0) {
         textureStore(occ_w, c, vec4<f32>(1.0));
-        textureStore(bent_w, c, vec4<f32>(0.5, 1.0, 0.5, 1.0));
+        if (!ao_only) {
+            textureStore(bent_w, c, vec4<f32>(0.5, 1.0, 0.5, 1.0));
+        }
         return;
     }
     let p = sp.xyz;
@@ -897,7 +901,6 @@ fn cs_occlusion(@builtin(global_invocation_id) gid: vec3<u32>) {
     // A hit within the active cutoff is sufficient to close the requested
     // visibility map(s) for this ray. When Cavity is disabled the host sets
     // this to AO distance, so any in-range hit is enough for AO.
-    let flags = u32(u.g.w + 0.5);
     early_hit_distance = select(u.b.z, u.b.y, (flags & 8u) != 0u);
     for (var i = 0u; i < ao_n; i++) {
         let r = hammersley(i, ao_n, shift_ao);
