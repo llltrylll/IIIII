@@ -130,6 +130,10 @@ var<private> skip_part: u32 = 0xffffffffu;
 // thin one.
 var<private> cull_back: bool = false;
 
+// During AO/cavity rays, any hit within this distance makes both visibility
+// outputs closed, so the traversal need not find the nearest such hit.
+var<private> early_hit_distance: f32 = 0.0;
+
 const NONE: u32 = 0xffffffffu;
 const STACK: u32 = 64u;
 
@@ -235,7 +239,7 @@ fn intersect(o: vec3<f32>, d: vec3<f32>, tmax: f32, any_hit: bool) -> Hit {
                     h.tri = ti;
                     h.b1 = bu;
                     h.b2 = bv;
-                    if (any_hit) {
+                    if (any_hit || (early_hit_distance > 0.0 && t <= early_hit_distance)) {
                         return h;
                     }
                 }
@@ -881,19 +885,11 @@ fn cs_occlusion(@builtin(global_invocation_id) gid: vec3<u32>) {
     var open = 0.0;
     var cav_open = 0.0;
     var bent = vec3<f32>(0.0);
-    // AO and Cavity need visibility booleans, not the nearest hit distance.
-    // Ask the BVH for any hit within AO first; only rays blocked beyond the
-    // shorter Cavity range need a second, tightly bounded query.
-    let cavity_enabled = (u32(u.g.y + 0.5) & (1u << 2u)) != 0u;
-    let cavity_limit = min(u.b.z, u.b.y);
-    // intersect() uses a strict t < tmax test. When Cavity is shorter than
-    // AO, advance by one representable float so a hit exactly at the legacy
-    // cavity threshold still counts as occluded (without adding an epsilon).
-    let cavity_query_limit = select(
-        cavity_limit,
-        bitcast<f32>(bitcast<u32>(cavity_limit) + 1u),
-        u.b.z > 0.0 && u.b.z < u.b.y,
-    );
+    // A hit within the active cutoff is sufficient to close the requested
+    // visibility map(s) for this ray. When Cavity is disabled the host sets
+    // this to AO distance, so any in-range hit is enough for AO.
+    let flags = u32(u.g.w + 0.5);
+    early_hit_distance = select(u.b.z, u.b.y, (flags & 8u) != 0u);
     for (var i = 0u; i < ao_n; i++) {
         let r = hammersley(i, ao_n, shift_ao);
         let j = rand2(seed ^ (i * 0x02e5be93u + 17u)) - 0.5;
@@ -903,24 +899,16 @@ fn cs_occlusion(@builtin(global_invocation_id) gid: vec3<u32>) {
         let d = above(cosine_dir(n, r), gs);
         // Cosine-weighted directions: the plain hit ratio is the
         // cosine-weighted visibility (pdf cos/pi cancels the cosine term).
-        let ao_hit = intersect(o, d, u.b.y, true);
-        if (ao_hit.tri == NONE) {
+        let h = intersect(o, d, u.b.y, false);
+        if (h.tri == NONE) {
             open += 1.0;
             cav_open += 1.0;
             bent += d;
-        } else if (!cavity_enabled) {
-            // Preserve the AO-only channel's legacy, unused Cavity value
-            // without paying for a second BVH traversal.
-            if (ao_hit.t > u.b.z) {
-                cav_open += 1.0;
-            }
-        } else if (ao_hit.t > cavity_limit) {
-            let cavity_hit = intersect(o, d, cavity_query_limit, true);
-            if (cavity_hit.tri == NONE) {
-                cav_open += 1.0;
-            }
+        } else if (h.t > u.b.z) {
+            cav_open += 1.0;
         }
     }
+    early_hit_distance = 0.0;
     fold_reach = 0.0;
     var ao = select(1.0, open / f32(ao_n), ao_n > 0u);
     var cavity = select(1.0, cav_open / f32(ao_n), ao_n > 0u);
