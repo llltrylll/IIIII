@@ -1716,28 +1716,37 @@ fn cs_pack(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (!in_bounds(c)) {
         return;
     }
+    let ao_only = (u32(u.g.w + 0.5) & 16u) != 0u;
     let sp = textureLoad(surf_pos, c, 0);
     if (sp.w < 0.0) {
         textureStore(map_a_w, c, vec4<f32>(1.0, 0.5, 1.0, 1.0));
-        textureStore(map_b_w, c, vec4<f32>(1.0, 1.0, 1.0, 0.5));
-        textureStore(map_c_w, c, vec4<f32>(0.5, 1.0, 0.5, 0.5));
+        if (!ao_only) {
+            textureStore(map_b_w, c, vec4<f32>(1.0, 1.0, 1.0, 0.5));
+            textureStore(map_c_w, c, vec4<f32>(0.5, 1.0, 0.5, 0.5));
+        }
         return;
     }
     let occ = textureLoad(occ_t, c, 0);
-    let bent = textureLoad(bent_t, c, 0);
-    let k = textureLoad(curv_t, c, 0).x;
-    let ed = textureLoad(edge_t, c, 0);
-    let sn = textureLoad(surf_nrm, c, 0);
-    let emax = max(u.d.y, 1e-5);
-    // Curvature from the surface, plus thin lines along hard edges that the
-    // texel-space estimate can't see (flat faces meeting at a split normal).
-    let line = max(u.c.w, 1.0) * texel_size(c, textureLoad(low_pos, c, 0).xyz);
-    let convex = 1.0 - smoothstep(0.0, line, ed.z);
-    let concave = 1.0 - smoothstep(0.0, line, ed.w);
-    let ks = k * u.d.z;
-    var curv = 0.5 + 0.5 * clamp(max(max(ks, 0.0), convex) - max(max(-ks, 0.0), concave), -1.0, 1.0);
-    var edge = clamp(ed.x / emax, 0.0, 1.0);
-    var crease = clamp(ed.y / emax, 0.0, 1.0);
+    var curv = 0.5;
+    var edge = 1.0;
+    var crease = 1.0;
+    var part_random = 0.5;
+    if (!ao_only) {
+        let k = textureLoad(curv_t, c, 0).x;
+        let ed = textureLoad(edge_t, c, 0);
+        let sn = textureLoad(surf_nrm, c, 0);
+        let emax = max(u.d.y, 1e-5);
+        // Curvature from the surface, plus thin lines along hard edges that the
+        // texel-space estimate can't see (flat faces meeting at a split normal).
+        let line = max(u.c.w, 1.0) * texel_size(c, textureLoad(low_pos, c, 0).xyz);
+        let convex = 1.0 - smoothstep(0.0, line, ed.z);
+        let concave = 1.0 - smoothstep(0.0, line, ed.w);
+        let ks = k * u.d.z;
+        curv = 0.5 + 0.5 * clamp(max(max(ks, 0.0), convex) - max(max(-ks, 0.0), concave), -1.0, 1.0);
+        edge = clamp(ed.x / emax, 0.0, 1.0);
+        crease = clamp(ed.y / emax, 0.0, 1.0);
+        part_random = sn.w;
+    }
     // Maps left out of the bake are neutral: nothing occluded, flat, far
     // from any edge.
     let baked = u32(u.g.y);
@@ -1750,6 +1759,9 @@ fn cs_pack(@builtin(global_invocation_id) gid: vec3<u32>) {
     if ((baked & 32u) == 0u) { edge = 1.0; }
     if ((baked & 64u) == 0u) { crease = 1.0; }
     textureStore(map_a_w, c, vec4<f32>(o.x, curv, o.y, o.z));
-    textureStore(map_b_w, c, vec4<f32>(o.w, edge, crease, sn.w));
-    textureStore(map_c_w, c, vec4<f32>(bent.xyz, sp.w));
+    if (!ao_only) {
+        textureStore(map_b_w, c, vec4<f32>(o.w, edge, crease, part_random));
+        let bent = textureLoad(bent_t, c, 0);
+        textureStore(map_c_w, c, vec4<f32>(bent.xyz, sp.w));
+    }
 }
