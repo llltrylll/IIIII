@@ -3784,6 +3784,28 @@ pub(crate) mod tests {
         write_pngs(&baked, "pair");
     }
 
+    /// A single open sheet must not occlude itself. This is a regression
+    /// test for grazing rays falling below the geometric surface.
+    #[test]
+    #[ignore]
+    fn bake_open_plane_has_no_self_occlusion() {
+        let (device, queue) = gpu();
+        let mesh = Primitive::Plane.build();
+        let mut settings = BakeSettings::default();
+        settings.apply_quality(Quality::Draft);
+        settings.maps = 1 << 0;
+        let baked = bake(&device, &queue, &mesh, &settings, 64);
+        let ao: Vec<f32> = (0..baked.inside.len())
+            .filter(|&i| baked.inside[i])
+            .map(|i| baked.value(0, i))
+            .collect();
+        assert!(!ao.is_empty(), "the plane produced no AO texels");
+        let minimum = ao.iter().copied().fold(1.0f32, f32::min);
+        let mean = ao.iter().sum::<f32>() / ao.len() as f32;
+        assert!(minimum >= 0.98, "an isolated open plane self-occluded: minimum AO {minimum}");
+        assert!(mean >= 0.995, "an isolated open plane should remain fully exposed: mean AO {mean}");
+    }
+
     /// Maps left out of the bake come out neutral and are reported missing.
     #[test]
     #[ignore]
