@@ -1113,12 +1113,18 @@ fn cs_occ_smooth(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (!in_bounds(c)) {
         return;
     }
+    let ao_only = (u32(u.g.w + 0.5) & 16u) != 0u;
     let s = smooth_center(c);
     let o0 = textureLoad(occ_t, c, 0);
-    let b0 = textureLoad(bent_t, c, 0);
+    var b0 = vec4<f32>(0.0);
+    if (!ao_only) {
+        b0 = textureLoad(bent_t, c, 0);
+    }
     if (!s.ok) {
         textureStore(occ_w, c, o0);
-        textureStore(bent_w, c, b0);
+        if (!ao_only) {
+            textureStore(bent_w, c, b0);
+        }
         return;
     }
     // Half a triangle (rays follow a coarse mesh's facets), but at most a
@@ -1145,7 +1151,9 @@ fn cs_occ_smooth(@builtin(global_invocation_id) gid: vec3<u32>) {
             if (dx == 0 && dy == 0) {
                 occ += o0 * k;
                 osum += vec4<f32>(k);
-                bent += (b0.xyz * 2.0 - 1.0) * k;
+                if (!ao_only) {
+                    bent += (b0.xyz * 2.0 - 1.0) * k;
+                }
                 continue;
             }
             let off = length(vec2<f32>(f32(dx), f32(dy))) * f32(step);
@@ -1160,12 +1168,16 @@ fn cs_occ_smooth(@builtin(global_invocation_id) gid: vec3<u32>) {
             let w = gate * g * k;
             occ += textureLoad(occ_t, q, 0) * w;
             osum += w;
-            bent += (textureLoad(bent_t, q, 0).xyz * 2.0 - 1.0) * w.x;
+            if (!ao_only) {
+                bent += (textureLoad(bent_t, q, 0).xyz * 2.0 - 1.0) * w.x;
+            }
         }
     }
-    let bn = select(s.n, normalize(bent), dot(bent, bent) > 1e-8);
     textureStore(occ_w, c, occ / osum);
-    textureStore(bent_w, c, vec4<f32>(bn * 0.5 + 0.5, b0.w));
+    if (!ao_only) {
+        let bn = select(s.n, normalize(bent), dot(bent, bent) > 1e-8);
+        textureStore(bent_w, c, vec4<f32>(bn * 0.5 + 0.5, b0.w));
+    }
 }
 
 // ------------------------------------------------------------------ edge / crease distance
