@@ -268,7 +268,26 @@ impl Bvh {
                             order.swap(i, j);
                         }
                     }
-                    i
+                    // SAH can prefer a pathological 1-vs-rest split. Keep
+                    // both children at least a quarter of the parent so the
+                    // tree stays shallow enough for the GPU traversal stack.
+                    if i - first < count / 4 || first + count - i < count / 4 {
+                        let axis = if ext.x >= ext.y && ext.x >= ext.z {
+                            0
+                        } else if ext.y >= ext.z {
+                            1
+                        } else {
+                            2
+                        };
+                        let half = count / 2;
+                        order[first..first + count].select_nth_unstable_by(half, |a, b| {
+                            bounds[*a as usize].centroid()[axis]
+                                .total_cmp(&bounds[*b as usize].centroid()[axis])
+                        });
+                        first + half
+                    } else {
+                        i
+                    }
                 }
                 // All centroids coincide; split the list so leaves stay small.
                 None if count > 16 => first + count / 2,
@@ -482,6 +501,8 @@ mod tests {
             "BVH depth {depth} exceeds GPU traversal limit {MAX_GPU_TRAVERSAL_DEPTH}",
         );
         assert_eq!(order.len(), triangle_count);
+        let largest_leaf = nodes.iter().filter(|node| node.count > 0).map(|node| node.count).max().unwrap_or(0);
+        assert!(largest_leaf <= 16, "pathological split left a {largest_leaf}-triangle leaf");
         order.sort_unstable();
         assert_eq!(order, (0..triangle_count as u32).collect::<Vec<_>>());
     }

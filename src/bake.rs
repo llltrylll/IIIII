@@ -3479,6 +3479,28 @@ pub(crate) mod tests {
         assert!(k_in.iter().all(|&k| k < 0.0));
     }
 
+    /// Mirrors the grazing-ray correction in bake.wgsl. Directions below
+    /// the geometric plane must be raised, never reflected below it.
+    #[test]
+    fn ao_grazing_rays_are_kept_above_the_surface() {
+        let normal = Vec3::Z;
+        for cosine in [-0.05f32, -0.001, 0.0, 0.0005, 0.000999, 0.001, 0.01] {
+            let tangent = Vec3::X * (1.0 - cosine * cosine).max(0.0).sqrt();
+            let direction = (tangent + normal * cosine).normalize();
+            let k = direction.dot(normal);
+            let corrected = if k < 1e-3 {
+                let tangent = direction - normal * k;
+                (tangent + normal * 1e-3).normalize()
+            } else {
+                direction
+            };
+            assert!(
+                corrected.dot(normal) >= 9.99e-4,
+                "ray with input cosine {cosine} ended below the clearance threshold",
+            );
+        }
+    }
+
     /// The AO estimator: `cosine_dir` (mirrored here from bake.wgsl) on a
     /// Hammersley set draws directions with pdf cos/pi, so E[cos] = 2/3 and
     /// the plain hit ratio is the cosine-weighted visibility. Checked against
