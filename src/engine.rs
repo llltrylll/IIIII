@@ -1377,6 +1377,9 @@ struct Pipelines {
     resample_bgl: wgpu::BindGroupLayout,
     resolve: HashMap<F, wgpu::RenderPipeline>,
     resolve_bgl: wgpu::BindGroupLayout,
+    /// Shared compute resources for merging an AO-only rebake into packed maps.
+    merge_ao: wgpu::ComputePipeline,
+    merge_ao_bgl: wgpu::BindGroupLayout,
 }
 
 impl Pipelines {
@@ -2785,6 +2788,55 @@ impl Engine {
             })
             .collect();
 
+        // AO-only shadow recalculation may update several Texture Sets in one
+        // batch. Compile its merge pipeline once with the document-shared pipelines,
+        // not on the UI thread after every Texture Set finishes.
+        let merge_ao_module = gpu::shader(device, "merge ambient occlusion", include_str!("shaders/merge_ao.wgsl"));
+        let merge_ao_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("merge ambient occlusion"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::StorageTexture {
+                        access: wgpu::StorageTextureAccess::WriteOnly,
+                        format: MAP_FORMATS[0],
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let merge_ao_layout = gpu::layout(device, &merge_ao_bgl);
+        let merge_ao = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("merge ambient occlusion"),
+            layout: Some(&merge_ao_layout),
+            module: &merge_ao_module,
+            entry_point: Some("cs_merge_ao"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+
         Pipelines {
             uvbake,
             dilate,
@@ -2823,6 +2875,8 @@ impl Engine {
             resample_bgl,
             resolve,
             resolve_bgl,
+            merge_ao,
+            merge_ao_bgl,
         }
     }
 
@@ -3100,58 +3154,9 @@ impl Engine {
             LAYER_USAGE | wgpu::TextureUsages::STORAGE_BINDING,
         );
 
-        let module = gpu::shader(
-            &self.device,
-            "merge ambient occlusion",
-            include_str!("shaders/merge_ao.wgsl"),
-        );
-        let bgl = self.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("merge ambient occlusion"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::StorageTexture {
-                        access: wgpu::StorageTextureAccess::WriteOnly,
-                        format: MAP_FORMATS[0],
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                    },
-                    count: None,
-                },
-            ],
-        });
-        let layout = gpu::layout(&self.device, &bgl);
-        let pipeline = self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("merge ambient occlusion"),
-            layout: Some(&layout),
-            module: &module,
-            entry_point: Some("cs_merge_ao"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
         let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("merge ambient occlusion"),
-            layout: &bgl,
+            layout: &self.p.merge_ao_bgl,
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&self.maps[0].view) },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&ao.view) },
@@ -3163,7 +3168,7 @@ impl Engine {
                 label: Some("merge ambient occlusion"),
                 timestamp_writes: None,
             });
-            pass.set_pipeline(&pipeline);
+            pass.set_pipeline(&self.p.merge_ao);
             pass.set_bind_group(0, &bind_group, &[]);
             pass.dispatch_workgroups(self.res.div_ceil(8), self.res.div_ceil(8), 1);
         }
