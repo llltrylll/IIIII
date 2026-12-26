@@ -208,7 +208,7 @@ impl PainterApp {
 
             section(ui, "Lighting");
             ui.label(
-                egui::RichText::new("Rebakes AO for the active Texture Set using currently visible mesh geometry as occluders. Other baked maps and painted fixes are preserved.")
+                egui::RichText::new("Rebakes AO only for the active Texture Set. Currently visible mesh geometry is used as occluders; other baked maps and painted fixes are preserved.")
                     .small()
                     .color(theme::TEXT_DIM),
             );
@@ -274,7 +274,7 @@ impl PainterApp {
                 && !self.sets.hidden.get(self.sets.active).copied().unwrap_or(false)
             {
                 ui.label(
-                    egui::RichText::new("The active set has no previous full bake. The first click creates its mesh maps, then recalculates AO across visible baked sets.")
+                    egui::RichText::new("The active set has no previous full bake. The first click creates its mesh maps; use Recalculate shadows again afterward to update only its AO.")
                         .small()
                         .color(theme::TEXT_DIM),
                 );

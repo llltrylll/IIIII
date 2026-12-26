@@ -4,7 +4,7 @@ use eframe::egui;
 use egui::{Color32, Id, LayerId, Order, Rect, Stroke, pos2, vec2};
 use std::time::Duration;
 
-pub(super) const TUTORIAL_VERSION: u32 = 4;
+pub(super) const TUTORIAL_VERSION: u32 = 5;
 const BASTION_PORTRAIT: &[u8] =
     include_bytes!("../../assets/tutorial/bastion/bastion_portrait.png");
 
@@ -30,13 +30,13 @@ const STEPS: [TutorialStep; 4] = [
         aside: "Apagar é fácil. Explicar depois é outra história.",
     },
     TutorialStep {
-        title: "TAMANHO, OPACIDADE E PINTURA",
-        text: "Use os controles de tamanho e opacidade do pincel. X + botão direito ajusta o tamanho; Z + botão direito ajusta a opacidade. Depois clique e arraste sobre o modelo na vista 3D ou diretamente nas ilhas UV.",
+        title: "TAMANHO E OPACIDADE DO PINCEL",
+        text: "Ajuste o tamanho na barra do pincel. A opacidade agora fica no topo, ao lado de Roughness e Metallic. X + botão direito ajusta o tamanho; Z + botão direito ajusta a opacidade. Depois pinte na vista 3D ou nas ilhas UV.",
         aside: "O modelo não vai fugir da mesa. Pode caprichar.",
     },
     TutorialStep {
-        title: "OS QUATRO CONTROLES DO TOPO",
-        text: "FOV muda o campo de visão da câmera; ↺ restaura o padrão. Roughness define o quanto a pintura fica fosca ou brilhante. Metallic controla a resposta metálica do material. Stabilizer atrasa o pincel em relação ao cursor para suavizar o traço; 0 ou ↺ desativa.",
+        title: "CONTROLES DO TOPO",
+        text: "FOV muda o campo de visão da câmera; ↺ restaura o padrão. Roughness define o quanto a pintura fica fosca ou brilhante. Metallic controla a resposta metálica. Opacity controla a intensidade do traço. Stabilizer atrasa o pincel em relação ao cursor para suavizar o traço; 0 ou ↺ desativa.",
         aside: "O estabilizador suaviza o traço. Não faz o trabalho no seu lugar.",
     },
 ];
@@ -97,11 +97,7 @@ impl PainterApp {
         let target = match step {
             0 => self.tutorial_import_target,
             1 => self.tutorial_tool_target,
-            2 => match (self.tutorial_size_target, self.tutorial_opacity_target) {
-                (Some(a), Some(b)) => Some(a.union(b)),
-                (Some(a), None) | (None, Some(a)) => Some(a),
-                _ => None,
-            },
+            2 => self.tutorial_size_target,
             3 => self.tutorial_top_controls_target,
             _ => None,
         }

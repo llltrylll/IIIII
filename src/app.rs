@@ -4421,6 +4421,19 @@ impl PainterApp {
                                     egui::Slider::new(&mut self.brush.mat.metal, 0.0..=1.0).max_decimals(2),
                                 )
                                 .on_hover_text("Metallic value applied by the current paint brush");
+                                ui.label(egui::RichText::new("Opacity").strong());
+                                let mut opacity_percent = self.brush.opacity * 100.0;
+                                let opacity_response = ui.add_sized(
+                                    [92.0, 20.0],
+                                    egui::Slider::new(&mut opacity_percent, 1.0..=100.0)
+                                        .max_decimals(0)
+                                        .suffix("%"),
+                                );
+                                if opacity_response.changed() {
+                                    self.brush.opacity = opacity_percent / 100.0;
+                                }
+                                self.tutorial_opacity_target = Some(opacity_response.rect);
+                                opacity_response.on_hover_text("Stroke opacity applied by the current paint brush");
                             }
 
                             if self.workspace == Workspace::Paint {
@@ -4725,9 +4738,6 @@ impl PainterApp {
                     self.tutorial_size_target = Some(size_response.rect);
                     size_response.on_hover_text("Brush size ([ and ] to shrink / grow, X + right-drag in the view)");
                     s(ui, "Flow", &mut self.brush.flow, 0.01..=1.0, true);
-                    let opacity_response = s(ui, "Stroke opacity", &mut self.brush.opacity, 0.01..=1.0, true);
-                    self.tutorial_opacity_target = Some(opacity_response.rect);
-                    opacity_response.on_hover_text("Hold Z and right-drag horizontally in a view to adjust stroke opacity");
                     s(ui, "Hardness", &mut self.brush.hardness, 0.0..=0.99, true);
                     s(ui, "Spacing", &mut self.brush.spacing, 0.02..=3.0, true);
                     ui.label(egui::RichText::new("Symmetry").color(theme::TEXT_DIM));
