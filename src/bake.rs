@@ -2142,7 +2142,7 @@ const TILE: u32 = 256;
 /// pump are encoded into one queue submission to reduce WGL/driver overhead.
 const GL_TILE: u32 = 128;
 const GL_MAX_IN_FLIGHT: usize = 2;
-const GL_MAX_TILES_PER_PUMP: usize = 2;
+const GL_MAX_TILES_PER_PUMP: usize = 1;
 const CUSTOM_TILE: u32 = 128;
 const GL_CUSTOM_TILE: u32 = 64;
 const MAX_IN_FLIGHT: usize = 3;
@@ -2967,17 +2967,14 @@ impl GpuBaker {
         // progress there; never call device.poll from a background thread.
         ctx.request_repaint_after(std::time::Duration::from_millis(16));
         // OpenGL shares the integrated GPU with viewport presentation. Keep
-        // the per-pump tile budget bounded, but encode those dispatches into one
-        // queue submission to avoid repeated WGL/driver submission overhead.
+        // dispatches small and one-at-a-time so a bake does not monopolize frames.
         // Vulkan retains 256² tiles and its wider queue for throughput.
         let max_in_flight = if self.is_gl { GL_MAX_IN_FLIGHT } else { MAX_IN_FLIGHT };
         let max_tiles_per_pump = if self.is_gl { GL_MAX_TILES_PER_PUMP } else { MAX_IN_FLIGHT };
         let tile_size = if self.is_gl { GL_TILE } else { TILE };
-        let already_in_flight = run.in_flight.load(Ordering::Acquire);
         let mut submitted = 0usize;
-        let mut encoder = device.create_command_encoder(&Default::default());
         while run.next_tile < run.tiles.len()
-            && already_in_flight + submitted < max_in_flight
+            && run.in_flight.load(Ordering::Acquire) < max_in_flight
             && submitted < max_tiles_per_pump
         {
             let [x, y, pass] = run.tiles[run.next_tile];
@@ -2985,8 +2982,9 @@ impl GpuBaker {
             run.next_tile += 1;
             let mut u = run.uniform;
             u.e = [x as f32, y as f32, 0.0, run.next_tile as f32];
+            let ubuf = Self::uniform_buffer(device, &u);
+            let mut encoder = device.create_command_encoder(&Default::default());
             if pass == 0 {
-                let ubuf = Self::uniform_buffer(device, &u);
                 let group = Self::group(
                     device,
                     &self.occlusion.1,
@@ -3028,14 +3026,12 @@ impl GpuBaker {
                 let custom_tile = if self.is_gl { GL_CUSTOM_TILE } else { CUSTOM_TILE };
                 Self::dispatch(&mut encoder, &self.custom.0, &group, custom_tile.min(run.res - x), custom_tile.min(run.res - y));
             }
-        }
-        if submitted > 0 {
-            run.in_flight.fetch_add(submitted, Ordering::AcqRel);
+            run.in_flight.fetch_add(1, Ordering::AcqRel);
             queue.submit([encoder.finish()]);
             let (in_flight, done, ctx) = (run.in_flight.clone(), run.done_tiles.clone(), ctx.clone());
             queue.on_submitted_work_done(move || {
-                in_flight.fetch_sub(submitted, Ordering::AcqRel);
-                done.fetch_add(submitted, Ordering::AcqRel);
+                in_flight.fetch_sub(1, Ordering::AcqRel);
+                done.fetch_add(1, Ordering::AcqRel);
                 ctx.request_repaint();
             });
         }
