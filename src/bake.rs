@@ -3579,7 +3579,7 @@ pub(crate) mod tests {
         let mut scene = prepare(mesh, settings, 0).expect("bake source");
         let baker = GpuBaker::new(device);
         let ctx = egui::Context::default();
-        let mut run = baker.start_owned(device, queue, gpu_mesh, &mut scene, settings, res);
+        let mut run = baker.start_owned(device, queue, gpu_mesh, &mut scene, settings, res, false);
         // The owned upload path must release every large CPU payload as soon
         // as its corresponding GPU buffer has been created.
         assert!(scene.nodes.is_empty());
@@ -3631,7 +3631,7 @@ pub(crate) mod tests {
         settings.aa = 1;
         let mut scene = prepare(&mesh, &settings, 0).expect("low-poly bake preparation");
         let baker = GpuBaker::new_for_adapter(&device, &adapter);
-        let mut run = baker.start_owned(&device, &queue, &gpu_mesh, &mut scene, &settings, 64);
+        let mut run = baker.start_owned(&device, &queue, &gpu_mesh, &mut scene, &settings, 64, false);
         let ctx = egui::Context::default();
 
         let _maps = loop {
