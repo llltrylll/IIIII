@@ -4,7 +4,7 @@ use eframe::egui;
 use egui::{Color32, Id, LayerId, Order, Rect, Stroke, pos2, vec2};
 use std::time::Duration;
 
-pub(super) const TUTORIAL_VERSION: u32 = 5;
+pub(super) const TUTORIAL_VERSION: u32 = 6;
 const BASTION_PORTRAIT: &[u8] =
     include_bytes!("../../assets/tutorial/bastion/bastion_portrait.png");
 
@@ -30,13 +30,13 @@ const STEPS: [TutorialStep; 4] = [
         aside: "Apagar é fácil. Explicar depois é outra história.",
     },
     TutorialStep {
-        title: "TAMANHO E OPACIDADE DO PINCEL",
-        text: "Ajuste o tamanho na barra do pincel. A opacidade agora fica no topo, ao lado de Roughness e Metallic. X + botão direito ajusta o tamanho; Z + botão direito ajusta a opacidade. Depois pinte na vista 3D ou nas ilhas UV.",
+        title: "TAMANHO E TRANSPARÊNCIA",
+        text: "Ajuste o tamanho na barra do pincel. No topo, ao lado de Roughness e Metallic, o controle Opacity define a transparência do material: 0% é totalmente transparente e 100% é opaco. A caixa Opacity liga o canal; mover o controle também o ativa automaticamente. X + botão direito ajusta o tamanho; Z + botão direito ajusta a força do traço.",
         aside: "O modelo não vai fugir da mesa. Pode caprichar.",
     },
     TutorialStep {
         title: "CONTROLES DO TOPO",
-        text: "FOV muda o campo de visão da câmera; ↺ restaura o padrão. Roughness define o quanto a pintura fica fosca ou brilhante. Metallic controla a resposta metálica. Opacity controla a intensidade do traço. Stabilizer atrasa o pincel em relação ao cursor para suavizar o traço; 0 ou ↺ desativa.",
+        text: "FOV muda o campo de visão da câmera; ↺ restaura o padrão. Roughness define o quanto a pintura fica fosca ou brilhante. Metallic controla a resposta metálica. Opacity define a transparência do material: 0% transparente, 100% opaco. A força do traço é independente e continua ajustável com Z + botão direito. Stabilizer atrasa o pincel em relação ao cursor para suavizar o traço; 0 ou ↺ desativa.",
         aside: "O estabilizador suaviza o traço. Não faz o trabalho no seu lugar.",
     },
 ];

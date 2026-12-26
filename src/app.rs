@@ -4421,19 +4421,32 @@ impl PainterApp {
                                     egui::Slider::new(&mut self.brush.mat.metal, 0.0..=1.0).max_decimals(2),
                                 )
                                 .on_hover_text("Metallic value applied by the current paint brush");
-                                ui.label(egui::RichText::new("Opacity").strong());
-                                let mut opacity_percent = self.brush.opacity * 100.0;
-                                let opacity_response = ui.add_sized(
-                                    [92.0, 20.0],
-                                    egui::Slider::new(&mut opacity_percent, 1.0..=100.0)
-                                        .max_decimals(0)
-                                        .suffix("%"),
-                                );
+                                let opacity_channel = crate::engine::OPACITY;
+                                let opacity_available = self.active_channels[opacity_channel];
+                                let opacity_toggle = ui.add_enabled_ui(opacity_available, |ui| {
+                                    ui.checkbox(&mut self.brush.mat.enabled[opacity_channel], "Opacity")
+                                }).inner;
+                                let opacity_tip = if opacity_available {
+                                    "Material opacity: 0% is fully transparent; 100% is opaque. Enable the channel to paint transparency."
+                                } else {
+                                    "Opacity output is disabled in Project > Channels. Enable it there before painting transparency."
+                                };
+                                opacity_toggle.on_hover_text(opacity_tip);
+                                let mut opacity_percent = self.brush.mat.opacity * 100.0;
+                                let opacity_response = ui.add_enabled_ui(opacity_available, |ui| {
+                                    ui.add_sized(
+                                        [92.0, 20.0],
+                                        egui::Slider::new(&mut opacity_percent, 0.0..=100.0)
+                                            .max_decimals(0)
+                                            .suffix("%"),
+                                    )
+                                }).inner;
                                 if opacity_response.changed() {
-                                    self.brush.opacity = opacity_percent / 100.0;
+                                    self.brush.mat.opacity = opacity_percent / 100.0;
+                                    self.brush.mat.enabled[opacity_channel] = true;
                                 }
                                 self.tutorial_opacity_target = Some(opacity_response.rect);
-                                opacity_response.on_hover_text("Stroke opacity applied by the current paint brush");
+                                opacity_response.on_hover_text(opacity_tip);
                             }
 
                             if self.workspace == Workspace::Paint {
