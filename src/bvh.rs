@@ -32,6 +32,9 @@ pub struct Hit {
 
 const BINS: usize = 12;
 const MAX_LEAF: u32 = 4;
+// Keep GPU traversal shallow enough for the compact per-invocation shader
+// stack. At the cap, a node becomes a larger leaf; no triangles are dropped.
+const MAX_GPU_TRAVERSAL_DEPTH: u32 = 28;
 
 /// Keeps normal BVH traversals allocation-free. The overflow vector is only
 /// used if an unusually unbalanced tree exceeds the inline traversal depth.
@@ -186,9 +189,9 @@ impl Bvh {
         let mut order: Vec<u32> = (0..n as u32).collect();
         let mut nodes = Vec::with_capacity(2 * n / MAX_LEAF as usize + 1);
         nodes.push(Node { min: Vec3::ZERO, max: Vec3::ZERO, first: 0, count: n as u32 });
-        let mut stack = vec![0usize];
+        let mut stack = vec![(0usize, 0u32)];
 
-        while let Some(ni) = stack.pop() {
+        while let Some((ni, depth)) = stack.pop() {
             let (first, count) = (nodes[ni].first as usize, nodes[ni].count as usize);
             let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
             let (mut clo, mut chi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
@@ -202,7 +205,7 @@ impl Bvh {
             }
             nodes[ni].min = lo;
             nodes[ni].max = hi;
-            if count as u32 <= MAX_LEAF {
+            if count as u32 <= MAX_LEAF || depth >= MAX_GPU_TRAVERSAL_DEPTH {
                 continue;
             }
 
@@ -277,8 +280,8 @@ impl Bvh {
             nodes.push(Node { min: lo, max: hi, first: mid as u32, count: (first + count - mid) as u32 });
             nodes[ni].first = left as u32;
             nodes[ni].count = 0;
-            stack.push(left);
-            stack.push(left + 1);
+            stack.push((left, depth + 1));
+            stack.push((left + 1, depth + 1));
         }
 
         (nodes, order)
@@ -424,6 +427,64 @@ impl Bvh {
 mod tests {
     use super::*;
     use crate::mesh::Primitive;
+
+    fn maximum_tree_depth(nodes: &[Node]) -> u32 {
+        if nodes.is_empty() {
+            return 0;
+        }
+        let mut pending = vec![(0usize, 0u32)];
+        let mut maximum = 0u32;
+        while let Some((index, depth)) = pending.pop() {
+            maximum = maximum.max(depth);
+            let node = &nodes[index];
+            if node.count == 0 {
+                let left = node.first as usize;
+                pending.push((left, depth + 1));
+                pending.push((left + 1, depth + 1));
+            }
+        }
+        maximum
+    }
+
+    #[test]
+    fn gpu_bvh_depth_fits_the_compact_shader_stack_without_losing_triangles() {
+        let meshes = [
+            Primitive::RoundedCube.build(),
+            Primitive::Torus.build(),
+            Primitive::Sphere.build(),
+            Primitive::MaterialBall.build(),
+        ];
+        for mesh in &meshes {
+            let bvh = Bvh::from_mesh(mesh);
+            let depth = maximum_tree_depth(&bvh.nodes);
+            assert!(
+                depth <= MAX_GPU_TRAVERSAL_DEPTH,
+                "BVH depth {depth} exceeds GPU cap {MAX_GPU_TRAVERSAL_DEPTH}",
+            );
+            assert_eq!(bvh.order.len(), mesh.indices.len() / 3);
+        }
+
+        // A highly skewed distribution must also remain traversable. The
+        // capped tail may become a larger leaf, but every source triangle
+        // remains present in the final order.
+        let triangles: Vec<[Vec3; 3]> = (0..4096)
+            .map(|i| {
+                let x = (i as f32 / 4096.0).powi(4);
+                [
+                    Vec3::new(x, 0.0, 0.0),
+                    Vec3::new(x + 1e-5, 0.0, 0.0),
+                    Vec3::new(x, 1e-5, 0.0),
+                ]
+            })
+            .collect();
+        let bvh = Bvh::build(triangles);
+        let depth = maximum_tree_depth(&bvh.nodes);
+        assert!(depth <= MAX_GPU_TRAVERSAL_DEPTH, "skewed BVH depth {depth}");
+        assert_eq!(bvh.order.len(), 4096);
+        let mut order = bvh.order.clone();
+        order.sort_unstable();
+        assert_eq!(order, (0..4096u32).collect::<Vec<_>>());
+    }
 
     #[test]
     fn traversal_stack_preserves_lifo_across_inline_overflow() {

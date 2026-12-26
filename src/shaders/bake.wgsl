@@ -135,7 +135,9 @@ var<private> cull_back: bool = false;
 var<private> early_hit_distance: f32 = 0.0;
 
 const NONE: u32 = 0xffffffffu;
-const STACK: u32 = 64u;
+// Must stay larger than MAX_GPU_TRAVERSAL_DEPTH in src/bvh.rs. The CPU
+// builder stops splitting at depth 28 and retains any remainder as a leaf.
+const STACK: u32 = 32u;
 
 struct Hit {
     t: f32,
