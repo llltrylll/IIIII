@@ -1858,12 +1858,12 @@ pub struct BakeReport {
     /// Loaded from the bake cache instead of baked.
     pub from_cache: bool,
     started: Instant,
-    gpu_seconds: AtomicU32,
-    finished: AtomicBool,
-    valid_texels: AtomicU32,
-    missed_texels: AtomicU32,
+    gpu_seconds: Arc<AtomicU32>,
+    finished: Arc<AtomicBool>,
+    valid_texels: Arc<AtomicU32>,
+    missed_texels: Arc<AtomicU32>,
     /// Texels whose rays found nothing, filled from the nearest high-poly point.
-    filled_texels: AtomicU32,
+    filled_texels: Arc<AtomicU32>,
 }
 
 impl BakeReport {
@@ -1903,11 +1903,13 @@ impl BakeReport {
             custom: self.custom.clone(),
             from_cache: ao_report.from_cache,
             started: ao_report.started.clone(),
-            gpu_seconds: AtomicU32::new(ao_report.gpu_seconds.load(Ordering::Relaxed)),
-            finished: AtomicBool::new(ao_report.finished.load(Ordering::Acquire)),
-            valid_texels: AtomicU32::new(ao_report.valid_texels.load(Ordering::Relaxed)),
-            missed_texels: AtomicU32::new(ao_report.missed_texels.load(Ordering::Relaxed)),
-            filled_texels: AtomicU32::new(ao_report.filled_texels.load(Ordering::Relaxed)),
+            // The engine adopts the merged report before GPU completion; share
+            // these atomics so the eventual timing and coverage remain observable.
+            gpu_seconds: Arc::clone(&ao_report.gpu_seconds),
+            finished: Arc::clone(&ao_report.finished),
+            valid_texels: Arc::clone(&ao_report.valid_texels),
+            missed_texels: Arc::clone(&ao_report.missed_texels),
+            filled_texels: Arc::clone(&ao_report.filled_texels),
         }
     }
 
@@ -1930,11 +1932,11 @@ impl BakeReport {
             custom: self.custom.clone(),
             from_cache: self.from_cache,
             started: self.started.clone(),
-            gpu_seconds: AtomicU32::new(self.gpu_seconds.load(Ordering::Relaxed)),
-            finished: AtomicBool::new(self.finished.load(Ordering::Acquire)),
-            valid_texels: AtomicU32::new(self.valid_texels.load(Ordering::Relaxed)),
-            missed_texels: AtomicU32::new(self.missed_texels.load(Ordering::Relaxed)),
-            filled_texels: AtomicU32::new(self.filled_texels.load(Ordering::Relaxed)),
+            gpu_seconds: Arc::clone(&self.gpu_seconds),
+            finished: Arc::clone(&self.finished),
+            valid_texels: Arc::clone(&self.valid_texels),
+            missed_texels: Arc::clone(&self.missed_texels),
+            filled_texels: Arc::clone(&self.filled_texels),
         }
     }
 
@@ -2003,11 +2005,11 @@ impl BakeReport {
             custom: v["custom"].as_array().map_or(Vec::new(), |a| a.iter().filter_map(|x| x.as_u64()).map(|x| x as u32).collect()),
             from_cache: true,
             started: Instant::now(),
-            gpu_seconds: AtomicU32::new(f("gpu_seconds")?.to_bits()),
-            finished: AtomicBool::new(true),
-            valid_texels: AtomicU32::new(u("valid_texels")? as u32),
-            missed_texels: AtomicU32::new(u("missed_texels")? as u32),
-            filled_texels: AtomicU32::new(u("filled_texels").unwrap_or(0) as u32),
+            gpu_seconds: Arc::new(AtomicU32::new(f("gpu_seconds")?.to_bits())),
+            finished: Arc::new(AtomicBool::new(true)),
+            valid_texels: Arc::new(AtomicU32::new(u("valid_texels")? as u32)),
+            missed_texels: Arc::new(AtomicU32::new(u("missed_texels")? as u32)),
+            filled_texels: Arc::new(AtomicU32::new(u("filled_texels").unwrap_or(0) as u32)),
         })
     }
 }
@@ -2870,11 +2872,11 @@ impl GpuBaker {
             // Measure the entire GPU-side bake pipeline from the first buffer
             // upload, not merely from after the initial UV/surface submission.
             started,
-            gpu_seconds: AtomicU32::new(0),
-            finished: AtomicBool::new(false),
-            valid_texels: AtomicU32::new(0),
-            missed_texels: AtomicU32::new(0),
-            filled_texels: AtomicU32::new(0),
+            gpu_seconds: Arc::new(AtomicU32::new(0)),
+            finished: Arc::new(AtomicBool::new(false)),
+            valid_texels: Arc::new(AtomicU32::new(0)),
+            missed_texels: Arc::new(AtomicU32::new(0)),
+            filled_texels: Arc::new(AtomicU32::new(0)),
         });
         {
             let report = report.clone();
@@ -4376,11 +4378,11 @@ mod vertex_color_id_source_tests {
             custom: vec![4, 7],
             from_cache: false,
             started: Instant::now(),
-            gpu_seconds: AtomicU32::new(1.25f32.to_bits()),
-            finished: AtomicBool::new(true),
-            valid_texels: AtomicU32::new(100),
-            missed_texels: AtomicU32::new(3),
-            filled_texels: AtomicU32::new(2),
+            gpu_seconds: Arc::new(AtomicU32::new(1.25f32.to_bits())),
+            finished: Arc::new(AtomicBool::new(true)),
+            valid_texels: Arc::new(AtomicU32::new(100)),
+            missed_texels: Arc::new(AtomicU32::new(3)),
+            filled_texels: Arc::new(AtomicU32::new(2)),
         };
         let region = |color| IdRegion {
             color,
