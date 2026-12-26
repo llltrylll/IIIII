@@ -208,7 +208,7 @@ impl PainterApp {
 
             section(ui, "Lighting");
             ui.label(
-                egui::RichText::new("Rebakes AO for every visible Texture Set that already has a full bake. All visible mesh objects and sets can cast occlusion; other baked maps and painted fixes are preserved.")
+                egui::RichText::new("Rebakes AO for the active Texture Set using currently visible mesh geometry as occluders. Other baked maps and painted fixes are preserved.")
                     .small()
                     .color(theme::TEXT_DIM),
             );
@@ -264,7 +264,7 @@ impl PainterApp {
                 "Recalculate shadows"
             };
             if ui.button(shadow_button)
-                .on_hover_text("Rebake AO for all visible Texture Sets that already have mesh maps. Hidden sets and objects are excluded as targets and occluders. Clicking during another bake queues the request.")
+                .on_hover_text("Rebake AO for the active Texture Set using only currently visible geometry as targets and occluders. Clicking during another bake queues the request.")
                 .clicked()
                 && !self.pending_shadow_recalculation
             {
