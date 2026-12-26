@@ -612,12 +612,16 @@ fn cs_surface(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (!in_bounds(c)) {
         return;
     }
+    let flags = u32(u.g.w + 0.5);
+    let ao_only = (flags & 16u) != 0u;
     let lp = textureLoad(low_pos, c, 0);
     if (lp.w < 0.25) {
         textureStore(surf_pos_w, c, vec4<f32>(0.0, 0.0, 0.0, -1.0));
         textureStore(surf_nrm_w, c, vec4<f32>(0.0, 1.0, 0.0, 0.5));
-        textureStore(map_d_w, c, vec4<f32>(0.0, 0.0, 0.5, 0.0));
-        textureStore(map_e_w, c, vec4<f32>(0.0, 0.0, 0.0, 1.0));
+        if (!ao_only) {
+            textureStore(map_d_w, c, vec4<f32>(0.0, 0.0, 0.5, 0.0));
+            textureStore(map_e_w, c, vec4<f32>(0.0, 0.0, 0.0, 1.0));
+        }
         textureStore(surf_geo_w, c, vec4<f32>(0.0, 1.0, 0.0, -1.0));
         textureStore(surf_curv_w, c, vec4<f32>(0.0));
         return;
@@ -640,7 +644,6 @@ fn cs_surface(@builtin(global_invocation_id) gid: vec3<u32>) {
     let own_tri = select(NONE, u32(abs(tg.w) + 0.5) - 2u, low_only && abs(tg.w) > 1.5);
     let use_cage = u.f.z > 0.5 && !low_only;
     let cage_center = textureLoad(cage_pos, c, 0).xyz;
-    let flags = u32(u.g.w + 0.5);
     let built_cage = (flags & 1u) != 0u;
 
     // A low-poly-only bake projects the low poly onto itself: its normal map
@@ -795,19 +798,21 @@ fn cs_surface(@builtin(global_invocation_id) gid: vec3<u32>) {
     var geo = vec4<f32>(nh, -1.0);
     if (center_tri != NONE) {
         let pi = bake_triangles[center_tri].metadata[0];
-        let part = parts[pi];
-        prand = part.x;
-        pgrad = clamp((center_pos.y - part.y) / max(part.z, 1e-5), 0.0, 1.0);
-        let bary = vec3<f32>(1.0 - center_bary.x - center_bary.y, center_bary.x, center_bary.y);
-        if (arrayLength(&tri_vcolor) > 1u) {
-            idc = tri_vcolor[center_tri * 3u].xyz * bary.x
-                + tri_vcolor[center_tri * 3u + 1u].xyz * bary.y
-                + tri_vcolor[center_tri * 3u + 2u].xyz * bary.z;
-        } else {
-            // Mesh-part and material IDs are constant over each triangle.
-            // The ID index is stored in corner 1's position.w.
-            let id_index = bake_triangles[center_tri].metadata[1];
-            idc = ids[id_index].xyz;
+        if (!ao_only) {
+            let part = parts[pi];
+            prand = part.x;
+            pgrad = clamp((center_pos.y - part.y) / max(part.z, 1e-5), 0.0, 1.0);
+            let bary = vec3<f32>(1.0 - center_bary.x - center_bary.y, center_bary.x, center_bary.y);
+            if (arrayLength(&tri_vcolor) > 1u) {
+                idc = tri_vcolor[center_tri * 3u].xyz * bary.x
+                    + tri_vcolor[center_tri * 3u + 1u].xyz * bary.y
+                    + tri_vcolor[center_tri * 3u + 2u].xyz * bary.z;
+            } else {
+                // Mesh-part and material IDs are constant over each triangle.
+                // The ID index is stored in corner 1's position.w.
+                let id_index = bake_triangles[center_tri].metadata[1];
+                idc = ids[id_index].xyz;
+            }
         }
         geo = vec4<f32>(hit_geo_normal(center_tri, center_n), f32(pi));
     }
@@ -817,13 +822,17 @@ fn cs_surface(@builtin(global_invocation_id) gid: vec3<u32>) {
     textureStore(surf_pos_w, c, vec4<f32>(center_pos, pgrad));
     textureStore(surf_nrm_w, c, vec4<f32>(nh, prand));
     textureStore(surf_geo_w, c, geo);
-    textureStore(map_d_w, c, vec4<f32>(ts.x, ts.y, clamp(0.5 + height / (2.0 * range), 0.0, 1.0), missed));
-    textureStore(map_e_w, c, vec4<f32>(idc, 1.0));
+    if (!ao_only) {
+        textureStore(map_d_w, c, vec4<f32>(ts.x, ts.y, clamp(0.5 + height / (2.0 * range), 0.0, 1.0), missed));
+        textureStore(map_e_w, c, vec4<f32>(idc, 1.0));
+    }
     var kv = 0.0;
     var tri_size = 0.0;
     if (center_tri != NONE) {
-        let b = vec3<f32>(1.0 - center_bary.x - center_bary.y, center_bary.x, center_bary.y);
-        kv = dot(b, vec3<f32>(tri_curvature(center_tri, 0u), tri_curvature(center_tri, 1u), tri_curvature(center_tri, 2u)));
+        if (!ao_only) {
+            let b = vec3<f32>(1.0 - center_bary.x - center_bary.y, center_bary.x, center_bary.y);
+            kv = dot(b, vec3<f32>(tri_curvature(center_tri, 0u), tri_curvature(center_tri, 1u), tri_curvature(center_tri, 2u)));
+        }
         let p0 = tri_position(center_tri, 0u);
         let p1 = tri_position(center_tri, 1u);
         let p2 = tri_position(center_tri, 2u);
