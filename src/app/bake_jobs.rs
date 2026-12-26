@@ -758,13 +758,14 @@ impl PainterApp {
                     } else {
                         None
                     };
+                    let ao_only = self.bake_ao_only;
                     let started = {
                         let (baker, rs) = (
                             self.baker.as_ref().expect("a bake job initializes the GPU baker"),
                             &self.rs,
                         );
                         let mesh = filtered_gpu_mesh.as_ref().unwrap_or(&self.gpu_mesh);
-                        out_of_memory_guard(&rs.device, || baker.start_owned(&rs.device, &rs.queue, mesh, &mut scene, &settings, res))
+                        out_of_memory_guard(&rs.device, || baker.start_owned(&rs.device, &rs.queue, mesh, &mut scene, &settings, res, ao_only))
                     };
                     match started {
                         Ok(run) => {
@@ -851,13 +852,17 @@ impl PainterApp {
                             if report.used_cage { ", cage" } else { "" },
                             report.resolution
                         );
-                        // GPU readback is staged asynchronously on the UI thread.
-                        // The returned worker receives only CPU bytes for compression.
-                        if let Some(pending) = bake_cache::store(key, &maps, report.clone(), &self.rs.device, &self.rs.queue) {
-                            self.bake_cache_writes.push(pending);
-                            ctx.request_repaint();
-                        }
+                        // AO-only runs return 1x1 sinks for maps they do not replace.
+                        // The full-bake cache format requires all five maps at full resolution.
                         let ao_only = self.bake_ao_only;
+                        if !ao_only {
+                            // GPU readback is staged asynchronously on the UI thread.
+                            // The returned worker receives only CPU bytes for compression.
+                            if let Some(pending) = bake_cache::store(key, &maps, report.clone(), &self.rs.device, &self.rs.queue) {
+                                self.bake_cache_writes.push(pending);
+                                ctx.request_repaint();
+                            }
+                        }
                         if self.install_baked_maps(set, id_only, settings.id_source, maps, report) {
                             self.status = if id_only {
                                 "Baked the ID map from the vertex colors.".into()
