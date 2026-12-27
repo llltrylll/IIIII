@@ -39,49 +39,6 @@ fn project_bake_source_plan(
 
 use super::*;
 
-/// Build the AO bake snapshot from geometry currently visible in the viewport.
-/// Hidden texture sets and imported objects are excluded as both UV targets
-/// and occluders; all remaining visible sets can still occlude the active set.
-fn visible_shadow_bake_mesh(
-    source: &crate::mesh::Mesh,
-    hidden_sets: &[bool],
-    hidden_objects: &[bool],
-) -> crate::mesh::Mesh {
-    let mut mesh = source.clone();
-    let triangle_count = mesh.indices.len() / 3;
-    let mut excluded = vec![false; triangle_count];
-
-    for (set_index, set) in mesh.sets.iter().enumerate() {
-        if hidden_sets.get(set_index).copied().unwrap_or(false) {
-            for triangle in set.tris.clone() {
-                if let Some(hidden) = excluded.get_mut(triangle as usize) {
-                    *hidden = true;
-                }
-            }
-        }
-    }
-
-    if mesh.tri_object.len() == triangle_count {
-        for (triangle, object) in mesh.tri_object.iter().enumerate() {
-            if hidden_objects.get(*object as usize).copied().unwrap_or(false) {
-                excluded[triangle] = true;
-            }
-        }
-    }
-
-    for (triangle, hidden) in excluded.into_iter().enumerate() {
-        if hidden {
-            let first = triangle * 3;
-            if let Some(anchor) = mesh.indices.get(first).copied() {
-                if let Some(index) = mesh.indices.get_mut(first + 1) { *index = anchor; }
-                if let Some(index) = mesh.indices.get_mut(first + 2) { *index = anchor; }
-            }
-        }
-    }
-    mesh
-}
-
-
 /// Counts triangles in one Texture Set whose UV triangle has no usable area.
 /// Such faces cannot generate texels in the bake's UV raster pass.
 pub(super) fn degenerate_uv_triangles(mesh: &crate::mesh::Mesh, set: usize) -> (usize, usize) {
@@ -138,6 +95,15 @@ fn id_only_settings(mut settings: bake::BakeSettings) -> bake::BakeSettings {
     settings.high_poly = None;
     settings.cage = None;
     settings.cage_paint = None;
+    settings
+}
+
+/// Rebuild the AO channel with the same ray-traversal mode as the ordinary bake.
+/// Cavity shares the AO ray set and changes the early-hit cutoff; preserve its
+/// enabled state even though the existing cavity output is not replaced.
+fn ambient_occlusion_only_settings(mut settings: bake::BakeSettings) -> bake::BakeSettings {
+    settings.maps = (settings.maps & (1 << 2)) | (1 << 0);
+    settings.custom.clear();
     settings
 }
 
@@ -217,12 +183,6 @@ fn queue_deferred_id_rebake(
     true
 }
 
-/// Explicit AO shadow recalculation must run the baker again, not silently
-/// restore an older AO-only result from the disk cache. Regular bakes may reuse it.
-fn should_load_bake_cache(force_ao_rebake: bool) -> bool {
-    !force_ao_rebake
-}
-
 impl PainterApp {
     /// Keep the full-bake source valid for the selected projection.
     /// Vertex Colors is applied later as a per-set ID-only override.
@@ -249,9 +209,7 @@ impl PainterApp {
         if self.bake_id_only {
             id_only_settings(settings)
         } else if self.bake_ao_only {
-            settings.maps = 1 << 0;
-            settings.custom.clear();
-            settings
+            ambient_occlusion_only_settings(settings)
         } else {
             settings
         }
@@ -290,9 +248,7 @@ impl PainterApp {
         self.bake_id_only = false;
         self.bake_ao_only = true;
         self.sets.bake_queue.clear();
-        let mut settings = self.bake_settings.clone();
-        settings.maps = 1 << 0;
-        settings.custom.clear();
+        let settings = ambient_occlusion_only_settings(self.bake_settings.clone());
         self.bake_batch_settings = Some(settings);
         self.bake_batch_id_sources = None;
         self.bake_batch_followup_id_sets.clear();
@@ -569,14 +525,9 @@ impl PainterApp {
         }
         let worker_settings = settings.clone();
         let id_only = self.bake_id_only;
-        // "Recalculate shadows" is an explicit request for a new AO result.
-        // Do not let an identical cache key turn it into a no-op cache restore.
-        let force_ao_rebake = self.bake_ao_only;
-        let mesh = if self.bake_ao_only {
-            Arc::new(visible_shadow_bake_mesh(&self.mesh, &self.sets.hidden, &self.hidden_objects))
-        } else {
-            Arc::clone(&self.mesh)
-        };
+        // Use the same complete geometry snapshot as an ordinary bake. Viewport
+        // visibility is a display choice, not a change to the baked occluders.
+        let mesh = Arc::clone(&self.mesh);
         let (tx, rx) = mpsc::channel();
         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
@@ -589,8 +540,7 @@ impl PainterApp {
                 }
                 Ok(()) => {
                     let key = bake_cache::key(&mesh, &worker_settings, res, set);
-                    let cached = should_load_bake_cache(force_ao_rebake).then(|| bake_cache::load(&key)).flatten();
-                    match cached {
+                    match bake_cache::load(&key) {
                         Some(entry) if !worker_cancel.load(std::sync::atomic::Ordering::Relaxed) => Ok(Prepared::Cached(entry)),
                         Some(_) => Err("Bake preparation cancelled".into()),
                         None => bake::prepare_cancellable(&mesh, &worker_settings, set, &worker_cancel)
@@ -759,26 +709,12 @@ impl PainterApp {
                 }
                 Ok(Ok(Prepared::Scene(mut scene, key))) => {
                     let res = self.set_engines().get(set).map_or(self.engine.res, |e| e.res);
-                    // The GPU UV raster must use the same visibility-filtered
-                    // indices as CPU BVH preparation; using self.gpu_mesh here
-                    // would still rasterize hidden objects into the AO target.
-                    let filtered_gpu_mesh = if self.bake_ao_only {
-                        let visible_mesh = visible_shadow_bake_mesh(
-                            &self.mesh,
-                            &self.sets.hidden,
-                            &self.hidden_objects,
-                        );
-                        Some(GpuMesh::new(&self.rs.device, &visible_mesh))
-                    } else {
-                        None
-                    };
                     let started = {
                         let (baker, rs) = (
                             self.baker.as_ref().expect("a bake job initializes the GPU baker"),
                             &self.rs,
                         );
-                        let mesh = filtered_gpu_mesh.as_ref().unwrap_or(&self.gpu_mesh);
-                        out_of_memory_guard(&rs.device, || baker.start_owned(&rs.device, &rs.queue, mesh, &mut scene, &settings, res))
+                        out_of_memory_guard(&rs.device, || baker.start_owned(&rs.device, &rs.queue, &self.gpu_mesh, &mut scene, &settings, res))
                     };
                     match started {
                         Ok(run) => {
@@ -904,17 +840,23 @@ impl PainterApp {
 #[cfg(test)]
 mod project_bake_source_plan_tests {
     use super::{
-        id_only_settings, next_full_bake_id_source, project_bake_source_plan, queue_deferred_id_rebake,
-        set_id_source_preferences, should_load_bake_cache, vertex_color_rebake_targets,
-        vertex_id_rebake_already_scheduled,
+        ambient_occlusion_only_settings, id_only_settings, next_full_bake_id_source,
+        project_bake_source_plan, queue_deferred_id_rebake, set_id_source_preferences,
+        vertex_color_rebake_targets, vertex_id_rebake_already_scheduled,
     };
     use crate::bake::IdSource;
     use std::collections::VecDeque;
 
     #[test]
-    fn explicit_ao_shadow_recalculation_bypasses_disk_cache() {
-        assert!(!should_load_bake_cache(true), "a shadow recalculation must execute a fresh AO bake");
-        assert!(should_load_bake_cache(false), "ordinary bakes may reuse an identical cached result");
+    fn ao_only_bake_preserves_the_normal_bakes_cavity_ray_mode() {
+        let mut settings = crate::bake::BakeSettings::default();
+        let ao = ambient_occlusion_only_settings(settings.clone());
+        assert_eq!(ao.maps, (1 << 0) | (1 << 2));
+        assert!(ao.custom.is_empty());
+
+        settings.maps &= !(1 << 2);
+        let ao_without_cavity = ambient_occlusion_only_settings(settings);
+        assert_eq!(ao_without_cavity.maps, 1 << 0);
     }
 
     #[test]
