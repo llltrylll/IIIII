@@ -10,6 +10,7 @@ use crate::gpu::{self, GpuMesh, Tex};
 use crate::mesh::{HighPoly, Mesh, smooth_normals, weld_positions};
 use eframe::{egui, wgpu};
 use glam::Vec3;
+use rayon::prelude::*;
 use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
@@ -604,6 +605,129 @@ fn fold_neighbors_cancellable(
         }
     }
     Ok(neighbors)
+}
+
+/// How open the space above a triangle is: 0 = buried inside the model,
+/// 1 = mostly covered, 2 = in the open. Rays go to infinity.
+fn face_openness(mesh: &Mesh, bvh: &Bvh, t: u32) -> u8 {
+    const RAYS: u32 = 16;
+    const POINTS: [[f32; 3]; 4] = [[1.0 / 3.0; 3], [0.8, 0.1, 0.1], [0.1, 0.8, 0.1], [0.1, 0.1, 0.8]];
+    // Of the 64 rays: this many make it open, fewer than the other, buried.
+    const OPEN: u32 = 20;
+    const COVERED: u32 = 6;
+    let corner = |k: usize| mesh.vertices[mesh.indices[t as usize * 3 + k] as usize];
+    let [a, b, c] = [0, 1, 2].map(|k| Vec3::from_array(corner(k).pos));
+    let mut n = (b - a).cross(c - a).normalize_or_zero();
+    // Face the side the mesh is shaded from, whatever the winding.
+    let shading: Vec3 = (0..3).map(|k| Vec3::from_array(corner(k).normal)).sum();
+    if n.dot(shading) < 0.0 {
+        n = -n;
+    }
+    if n == Vec3::ZERO {
+        return 0;
+    }
+    let (side, up) = n.any_orthonormal_pair();
+    let mut open = 0;
+    for w in POINTS {
+        let origin = a * w[0] + b * w[1] + c * w[2] + n * 1e-4;
+        for i in 0..RAYS {
+            let r = (i as f32 + 0.5) / RAYS as f32;
+            let phi = std::f32::consts::TAU * (i.reverse_bits() as f32 / 4_294_967_296.0);
+            let dir = (side * phi.cos() + up * phi.sin()) * r.sqrt() + n * (1.0 - r).sqrt();
+            open += u32::from(bvh.raycast(origin, dir).is_none());
+        }
+        // Most faces are in the open: stop as soon as that is known.
+        if open >= OPEN {
+            return 2;
+        }
+    }
+    u8::from(open >= COVERED)
+}
+
+/// Order in which a low-poly self-bake rasterizes its triangles (BVH slots).
+/// A texel holds one surface, and the UV raster keeps the last one drawn, so
+/// faces stacked on the same UV space go from most buried to most exposed: a
+/// face hidden inside the model must not paint its black occlusion over the
+/// face that is seen. Faces that share no texels keep their order, on top.
+fn uv_draw_order_cancellable(
+    mesh: &Mesh,
+    bvh_order: &[u32],
+    raster: &std::ops::Range<u32>,
+    cancel: &AtomicBool,
+) -> Result<Vec<u32>, String> {
+    let corners_uv = |t: u32| {
+        [0, 1, 2].map(|k| glam::Vec2::from_array(mesh.vertices[mesh.indices[t as usize * 3 + k] as usize].uv))
+    };
+    // Stacked faces are searched on a CPU raster. Its size shrinks when the UVs
+    // pile up (every face on the whole square), so the search stays cheap.
+    let boxes: f64 = raster
+        .clone()
+        .map(|t| {
+            let [a, b, c] = corners_uv(t);
+            let size = a.max(b).max(c).min(glam::Vec2::ONE) - a.min(b).min(c).max(glam::Vec2::ZERO);
+            let size = size.max(glam::Vec2::ZERO);
+            f64::from(size.x) * f64::from(size.y)
+        })
+        .sum();
+    let grid = (8e6 / boxes.max(1e-9)).sqrt().clamp(32.0, 1024.0) as usize;
+    let mut owner = vec![u32::MAX; grid * grid];
+    let mut stacked = vec![false; mesh.indices.len() / 3];
+    for t in raster.clone() {
+        if t.is_multiple_of(1024) {
+            check_prepare_cancelled(cancel)?;
+        }
+        let [a, b, c] = corners_uv(t).map(|uv| uv * grid as f32);
+        let area = (b - a).perp_dot(c - a);
+        if area.abs() < 1e-12 {
+            continue;
+        }
+        let lo = a.min(b).min(c).floor().max(glam::Vec2::ZERO);
+        let hi = a.max(b).max(c).ceil().min(glam::Vec2::splat(grid as f32));
+        let mut covered = false;
+        for y in lo.y as usize..hi.y as usize {
+            for x in lo.x as usize..hi.x as usize {
+                let p = glam::Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
+                let wa = (c - b).perp_dot(p - b) / area;
+                let wb = (a - c).perp_dot(p - c) / area;
+                // Strictly inside, so neighbors sharing an edge don't count.
+                if wa < 1e-4 || wb < 1e-4 || 1.0 - wa - wb < 1e-4 {
+                    continue;
+                }
+                covered = true;
+                let first = &mut owner[y * grid + x];
+                if *first == u32::MAX {
+                    *first = t;
+                } else {
+                    stacked[*first as usize] = true;
+                    stacked[t as usize] = true;
+                }
+            }
+        }
+        // Too thin for the grid to tell: rank it with the stacked faces.
+        stacked[t as usize] |= !covered;
+    }
+    drop(owner);
+    let mut order: Vec<u32> = (0..bvh_order.len() as u32).collect();
+    if !stacked.iter().any(|&s| s) {
+        return Ok(order);
+    }
+    check_prepare_cancelled(cancel)?;
+    let bvh = Bvh::from_mesh(mesh);
+    // Three coarse classes (buried, mostly covered, in the open) and a stable
+    // sort: mirrored faces that are both in the open tie, so one side keeps
+    // winning and their position/normal maps don't turn into a patchwork.
+    let class: Vec<u8> = bvh_order
+        .par_iter()
+        .map(|&t| {
+            if !stacked[t as usize] || cancel.load(Ordering::Relaxed) {
+                return 2;
+            }
+            face_openness(mesh, &bvh, t)
+        })
+        .collect();
+    check_prepare_cancelled(cancel)?;
+    order.sort_by_key(|&slot| class[slot as usize]);
+    Ok(order)
 }
 
 /// GPU-ready bake source.
@@ -1810,10 +1934,11 @@ pub fn prepare_cancellable(
     // other part. f32 holds slots exactly below 2^24.
     let low_corners = if settings.high_poly.is_none() && bvh_order.len() < (1 << 24) - 2 {
         let mut corners = Vec::with_capacity(bvh_order.len() * 3);
-        for (slot, &t) in bvh_order.iter().enumerate() {
-            if slot.is_multiple_of(8192) {
+        for (i, slot) in uv_draw_order_cancellable(low, &bvh_order, &raster, cancel)?.into_iter().enumerate() {
+            if i.is_multiple_of(8192) {
                 check_prepare_cancelled(cancel)?;
             }
+            let t = bvh_order[slot as usize];
             if !raster.contains(&t) {
                 continue;
             }
@@ -3317,6 +3442,40 @@ pub(crate) mod tests {
                 }
             }
             assert_eq!(early.unwrap_or(back >= REQUIRED), expected, "ray pattern {pattern:09b}");
+        }
+    }
+
+    /// Two faces on the same UV space, one hidden inside a closed box: the
+    /// hidden one must be rasterized first, whatever the mesh's own order.
+    #[test]
+    fn stacked_uvs_draw_the_visible_face_last() {
+        for hidden_first in [true, false] {
+            let (mut pos, mut nrm, mut uv, mut idx) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+            let mut quad = |center: Vec3, n: Vec3, half: f32, at: Vec2, size: f32| {
+                let (a, b) = n.any_orthonormal_pair();
+                let base = pos.len() as u32;
+                for (s, t) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                    pos.push(center + (a * s + b * t) * half);
+                    nrm.push(n);
+                    uv.push(at + Vec2::new(s + 1.0, t + 1.0) * 0.5 * size);
+                }
+                idx.extend([0, 1, 2, 0, 2, 3].map(|i| base + i));
+            };
+            for y in if hidden_first { [0.0, 2.0] } else { [2.0, 0.0] } {
+                quad(Vec3::new(0.0, y, 0.0), Vec3::Y, 0.25, Vec2::splat(0.1), 0.6);
+            }
+            let sides = [Vec3::X, Vec3::NEG_X, Vec3::Y, Vec3::NEG_Y, Vec3::Z, Vec3::NEG_Z];
+            for (k, n) in sides.into_iter().enumerate() {
+                quad(n * 0.5, n, 0.5, Vec2::new(0.02 + 0.15 * k as f32, 0.8), 0.1);
+            }
+            let mesh = Mesh::from_parts("stacked".into(), pos, Some(nrm), uv, idx);
+            let tris = (mesh.indices.len() / 3) as u32;
+            let slots: Vec<u32> = (0..tris).collect();
+            let order = uv_draw_order_cancellable(&mesh, &slots, &(0..tris), &AtomicBool::new(false)).unwrap();
+            let at = |t: u32| order.iter().position(|&s| s == t).unwrap();
+            // Triangles 0 and 1 are the first quad, 2 and 3 the second.
+            let (hidden, seen) = if hidden_first { ([0, 1], [2, 3]) } else { ([2, 3], [0, 1]) };
+            assert!(hidden.iter().all(|&h| seen.iter().all(|&s| at(h) < at(s))), "{order:?}");
         }
     }
 
