@@ -525,6 +525,9 @@ impl PainterApp {
         }
         let worker_settings = settings.clone();
         let id_only = self.bake_id_only;
+        // An ordinary full bake with the same mesh/settings already contains
+        // the exact AO result this operation needs. Reuse that cache first.
+        let full_bake_cache_settings = self.bake_ao_only.then(|| self.bake_settings.clone());
         // Use the same complete geometry snapshot as an ordinary bake. Viewport
         // visibility is a display choice, not a change to the baked occluders.
         let mesh = Arc::clone(&self.mesh);
@@ -540,7 +543,13 @@ impl PainterApp {
                 }
                 Ok(()) => {
                     let key = bake_cache::key(&mesh, &worker_settings, res, set);
-                    match bake_cache::load(&key) {
+                    let full_bake_cache = full_bake_cache_settings.as_ref()
+                        .and_then(|full_settings| {
+                            let full_key = bake_cache::key(&mesh, full_settings, res, set);
+                            bake_cache::load(&full_key)
+                        });
+                    let cached = full_bake_cache.or_else(|| bake_cache::load(&key));
+                    match cached {
                         Some(entry) if !worker_cancel.load(std::sync::atomic::Ordering::Relaxed) => Ok(Prepared::Cached(entry)),
                         Some(_) => Err("Bake preparation cancelled".into()),
                         None => bake::prepare_cancellable(&mesh, &worker_settings, set, &worker_cancel)
@@ -679,7 +688,13 @@ impl PainterApp {
                 Ok(Ok(Prepared::Cached(entry))) => {
                     let uploaded = {
                         let rs = &self.rs;
-                        out_of_memory_guard(&rs.device, || entry.upload(&rs.device, &rs.queue))
+                        out_of_memory_guard(&rs.device, || {
+                            if self.bake_ao_only {
+                                entry.upload_ao_only(&rs.device, &rs.queue)
+                            } else {
+                                entry.upload(&rs.device, &rs.queue)
+                            }
+                        })
                     };
                     match uploaded {
                         Ok((maps, report)) => {
