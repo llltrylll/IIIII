@@ -117,7 +117,7 @@ impl PainterApp {
 
         let painter = ctx.layer_painter(LayerId::new(
             Order::Foreground,
-            Id::new("material_painter_tutorial_dim"),
+            Id::unique("material_painter_tutorial_dim"),
         ));
         let dim = Color32::from_black_alpha(150);
         if let Some(target) = target.filter(|rect| rect.is_positive()) {
@@ -172,7 +172,7 @@ impl PainterApp {
         }
 
         let current = &STEPS[step];
-        egui::Area::new(Id::new("material_painter_first_run_tutorial"))
+        egui::Area::new(Id::unique("material_painter_first_run_tutorial"))
             .order(Order::Foreground)
             .fixed_pos(bubble_pos)
             .show(ctx, |ui| {
