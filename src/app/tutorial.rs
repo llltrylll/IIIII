@@ -4,7 +4,7 @@ use eframe::egui;
 use egui::{Color32, Id, LayerId, Order, Rect, Stroke, pos2, vec2};
 use std::time::Duration;
 
-pub(super) const TUTORIAL_VERSION: u32 = 6;
+pub(super) const TUTORIAL_VERSION: u32 = 7;
 const BASTION_PORTRAIT: &[u8] =
     include_bytes!("../../assets/tutorial/bastion/bastion_portrait.png");
 
@@ -18,26 +18,41 @@ struct TutorialStep {
     aside: &'static str,
 }
 
-const STEPS: [TutorialStep; 4] = [
+const STEPS: [TutorialStep; 7] = [
     TutorialStep {
         title: "PRIMEIRO: TRAGA SUA MALHA",
-        text: "Antes de pintar, abra um projeto ou importe um FBX/OBJ. Na tela Welcome, escolha “Import a mesh…”; dentro do editor, use File > Import mesh (FBX, OBJ)… . Quando o modelo aparecer na vista 3D e as ilhas aparecerem na vista UV, aí sim você começa a pintar.",
-        aside: "Não adianta eu mandar pintar se você ainda não trouxe o modelo. Até eu tenho limites.",
+        text: "Na tela Welcome, clique em “Import a mesh…” e escolha um arquivo FBX ou OBJ. Dentro do editor, use File > Import mesh (FBX, OBJ)… . Você precisa ver o modelo na vista 3D e as ilhas na vista UV antes de começar a pintar.",
+        aside: "Sem malha, não existe superfície para pintar.",
     },
     TutorialStep {
-        title: "ESCOLHA A FERRAMENTA",
-        text: "Na barra à esquerda: tecla 1 ativa o Pincel e tecla 2 ativa a Borracha. O pincel aplica o material configurado; a borracha remove a pintura da camada selecionada.",
-        aside: "Apagar é fácil. Explicar depois é outra história.",
+        title: "ESCOLHA O TEXTURE SET E A CAMADA",
+        text: "No painel Layers, o seletor Texture set escolhe qual parte/material do modelo você está editando. Cada Texture Set tem sua própria pilha de camadas e seus próprios mapas. Abaixo, clique na linha da camada Paint que deseja usar. Confira o nome e o contorno de seleção; clique na miniatura principal, não na miniatura de máscara.",
+        aside: "A camada selecionada é o destino da pintura. Confira antes de traçar.",
     },
     TutorialStep {
-        title: "TAMANHO E TRANSPARÊNCIA",
-        text: "Ajuste o tamanho na barra do pincel. No topo, ao lado de Roughness e Metallic, o controle Opacity define a transparência do material: 0% é totalmente transparente e 100% é opaco. A caixa Opacity liga o canal; mover o controle também o ativa automaticamente. X + botão direito ajusta o tamanho; Z + botão direito ajusta a força do traço.",
-        aside: "O modelo não vai fugir da mesa. Pode caprichar.",
+        title: "ESCOLHA A COR ATIVA",
+        text: "A primeira amostra colorida na barra do pincel é a cor ativa. Clique nela para escolher outra. A amostra ao lado é a segunda cor; S troca as duas. G abre o painel Color para ajustes mais precisos. Em uma camada Paint, a amostra muda a cor do pincel; em uma camada Fill, muda a cor do próprio Fill.",
+        aside: "A amostra define a cor aplicada; não é a cor da iluminação do viewport.",
     },
     TutorialStep {
-        title: "CONTROLES DO TOPO",
-        text: "FOV muda o campo de visão da câmera; ↺ restaura o padrão. Roughness define o quanto a pintura fica fosca ou brilhante. Metallic controla a resposta metálica. Opacity define a transparência do material: 0% transparente, 100% opaco. A força do traço é independente e continua ajustável com Z + botão direito. Stabilizer atrasa o pincel em relação ao cursor para suavizar o traço; 0 ou ↺ desativa.",
-        aside: "O estabilizador suaviza o traço. Não faz o trabalho no seu lugar.",
+        title: "SELECIONE A FERRAMENTA",
+        text: "Paint (tecla 1) aplica o material. Eraser (tecla 2) remove a pintura da camada selecionada. Para pintura normal, confira se o alvo está em Content, e não em Mask ou Bake Fix. A projeção define como o traço é aplicado à superfície.",
+        aside: "Ferramenta e destino são coisas diferentes. Confira os dois.",
+    },
+    TutorialStep {
+        title: "AJUSTE O PINCEL",
+        text: "Size controla o diâmetro; Flow controla quanto material se acumula; Hardness controla a dureza da borda; Spacing controla a distância entre carimbos. X + botão direito ajusta o tamanho durante a pintura. Esses controles mudam o traço, não a transparência do material.",
+        aside: "Comece grande e reduza o tamanho para detalhes.",
+    },
+    TutorialStep {
+        title: "TRANSPARÊNCIA DO MATERIAL",
+        text: "No topo, ao lado de Roughness e Metallic, marque Opacity para habilitar o canal e ajuste o percentual. 0% é totalmente transparente; 100% é opaco. Isso altera o alpha do material aplicado pelo pincel. Não confunda com Flow ou com a opacidade do traço: são controles diferentes. O canal também precisa estar habilitado em Project > Channels.",
+        aside: "Opacity controla o material. Flow controla a aplicação do pincel.",
+    },
+    TutorialStep {
+        title: "OUTROS CONTROLES DO TOPO",
+        text: "FOV muda o campo de visão da câmera; ↺ restaura o padrão. Roughness define o quanto a superfície é fosca ou brilhante. Metallic controla a resposta metálica. Stabilizer atrasa o pincel em relação ao cursor para suavizar o traço; 0 ou ↺ desativa.",
+        aside: "Os ajustes do material não são os mesmos que os ajustes da câmera.",
     },
 ];
 
@@ -59,10 +74,16 @@ impl PainterApp {
     /// Reopens the guided first-run flow from Help.
     pub(super) fn open_tutorial(&mut self) {
         self.workspace = Workspace::Paint;
+        self.docks.show_pane(Workspace::Paint, super::dock::Pane::Layers);
+        self.tool = super::Tool::Paint;
+        self.target = crate::undo::StrokeTarget::Content;
         self.first_run_tutorial_open = true;
         self.first_run_tutorial_step = 0;
         self.show_welcome = true;
         self.tutorial_import_target = None;
+        self.tutorial_texture_set_target = None;
+        self.tutorial_layer_target = None;
+        self.tutorial_color_target = None;
         self.tutorial_tool_target = None;
         self.tutorial_size_target = None;
         self.tutorial_opacity_target = None;
@@ -96,9 +117,17 @@ impl PainterApp {
         let step = self.first_run_tutorial_step.min(STEPS.len() - 1);
         let target = match step {
             0 => self.tutorial_import_target,
-            1 => self.tutorial_tool_target,
-            2 => self.tutorial_size_target,
-            3 => self.tutorial_top_controls_target,
+            1 => match (self.tutorial_texture_set_target, self.tutorial_layer_target) {
+                (Some(set), Some(layer)) => Some(set.union(layer)),
+                (Some(set), None) => Some(set),
+                (None, Some(layer)) => Some(layer),
+                (None, None) => None,
+            },
+            2 => self.tutorial_color_target,
+            3 => self.tutorial_tool_target,
+            4 => self.tutorial_size_target,
+            5 => self.tutorial_opacity_target,
+            6 => self.tutorial_top_controls_target,
             _ => None,
         }
         .map(|r| r.expand(6.0).intersect(screen));
@@ -136,7 +165,7 @@ impl PainterApp {
         }
 
         let width = (screen.width() - 28.0).clamp(300.0, 560.0);
-        let height = 238.0;
+        let height = (screen.height() * 0.40).clamp(260.0, 310.0);
         let bubble_pos = if step == 0 {
             pos2(
                 (screen.right() - width - 14.0).max(screen.left() + 10.0),

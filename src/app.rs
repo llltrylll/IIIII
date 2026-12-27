@@ -1022,6 +1022,9 @@ pub struct PainterApp {
     first_run_tutorial_open: bool,
     first_run_tutorial_step: usize,
     tutorial_import_target: Option<Rect>,
+    tutorial_texture_set_target: Option<Rect>,
+    tutorial_layer_target: Option<Rect>,
+    tutorial_color_target: Option<Rect>,
     tutorial_tool_target: Option<Rect>,
     tutorial_size_target: Option<Rect>,
     tutorial_opacity_target: Option<Rect>,
@@ -2690,6 +2693,9 @@ impl PainterApp {
             first_run_tutorial_open,
             first_run_tutorial_step: 0,
             tutorial_import_target: None,
+            tutorial_texture_set_target: None,
+            tutorial_layer_target: None,
+            tutorial_color_target: None,
             tutorial_tool_target: None,
             tutorial_size_target: None,
             tutorial_opacity_target: None,
@@ -4431,6 +4437,7 @@ impl PainterApp {
                                 } else {
                                     "Opacity output is disabled in Project > Channels. Enable it there before painting transparency."
                                 };
+                                let opacity_toggle_rect = opacity_toggle.rect;
                                 opacity_toggle.on_hover_text(opacity_tip);
                                 let mut opacity_percent = self.brush.mat.opacity * 100.0;
                                 let opacity_response = ui.add_enabled_ui(opacity_available, |ui| {
@@ -4445,7 +4452,7 @@ impl PainterApp {
                                     self.brush.mat.opacity = opacity_percent / 100.0;
                                     self.brush.mat.enabled[opacity_channel] = true;
                                 }
-                                self.tutorial_opacity_target = Some(opacity_response.rect);
+                                self.tutorial_opacity_target = Some(opacity_toggle_rect.union(opacity_response.rect));
                                 opacity_response.on_hover_text(opacity_tip);
                             }
 
@@ -6481,6 +6488,9 @@ impl eframe::App for PainterApp {
         let start = Instant::now();
         let ctx = ui.ctx().clone();
         self.tutorial_import_target = None;
+        self.tutorial_texture_set_target = None;
+        self.tutorial_layer_target = None;
+        self.tutorial_color_target = None;
         self.tutorial_tool_target = None;
         self.tutorial_size_target = None;
         self.tutorial_opacity_target = None;
