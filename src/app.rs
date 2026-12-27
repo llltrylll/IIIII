@@ -4382,7 +4382,7 @@ impl PainterApp {
                 }
             });
             ui.menu_button("Help", |ui| {
-                if ui.button("Tutorial do Bastion").clicked() {
+                if ui.button("Tutorial de pintura").clicked() {
                     self.open_tutorial();
                     ui.close();
                 }

@@ -1,16 +1,17 @@
-//! Four-page first-run comic tutorial. Bastion is a bundled 2D character portrait.
+//! Guided painting tutorial for Material Painter. It highlights the real controls
+//! in the current Paint workspace and does not depend on a fictional helper or portrait.
 use super::{PainterApp, Workspace};
 use eframe::egui;
 use egui::{Color32, Id, LayerId, Order, Rect, Stroke, pos2, vec2};
 use std::time::Duration;
 
-pub(super) const TUTORIAL_VERSION: u32 = 7;
-const BASTION_PORTRAIT: &[u8] =
-    include_bytes!("../../assets/tutorial/bastion/bastion_portrait.png");
+pub(super) const TUTORIAL_VERSION: u32 = 8;
 
-const GOLD: Color32 = Color32::from_rgb(255, 196, 76);
-const CYAN: Color32 = Color32::from_rgb(88, 205, 255);
-const INK: Color32 = Color32::from_rgb(13, 18, 25);
+const ACCENT: Color32 = Color32::from_rgb(255, 196, 76);
+const ACCENT_SOFT: Color32 = Color32::from_rgb(88, 205, 255);
+const PANEL: Color32 = Color32::from_rgb(24, 31, 42);
+const PANEL_INNER: Color32 = Color32::from_rgb(37, 52, 70);
+const TEXT: Color32 = Color32::from_rgb(242, 245, 249);
 
 struct TutorialStep {
     title: &'static str,
@@ -20,39 +21,39 @@ struct TutorialStep {
 
 const STEPS: [TutorialStep; 7] = [
     TutorialStep {
-        title: "PRIMEIRO: TRAGA SUA MALHA",
-        text: "Na tela Welcome, clique em “Import a mesh…” e escolha um arquivo FBX ou OBJ. Dentro do editor, use File > Import mesh (FBX, OBJ)… . Você precisa ver o modelo na vista 3D e as ilhas na vista UV antes de começar a pintar.",
-        aside: "Sem malha, não existe superfície para pintar.",
+        title: "1. IMPORTAR A MALHA",
+        text: "Na tela Welcome, clique em “Import a mesh…” e escolha um arquivo FBX ou OBJ. Dentro do editor, use File > Import mesh (FBX, OBJ)… . Antes de pintar, confira se o modelo aparece na vista 3D e se as ilhas UV aparecem na vista 2D.",
+        aside: "Sem uma malha importada, não há superfície para pintar.",
     },
     TutorialStep {
-        title: "ESCOLHA O TEXTURE SET E A CAMADA",
-        text: "No painel Layers, o seletor Texture set escolhe qual parte/material do modelo você está editando. Cada Texture Set tem sua própria pilha de camadas e seus próprios mapas. Abaixo, clique na linha da camada Paint que deseja usar. Confira o nome e o contorno de seleção; clique na miniatura principal, não na miniatura de máscara.",
-        aside: "A camada selecionada é o destino da pintura. Confira antes de traçar.",
+        title: "2. ESCOLHER TEXTURE SET E CAMADA",
+        text: "No painel Layers, o seletor Texture set escolhe o material do modelo que será editado. Cada Texture Set tem sua própria pilha e seus próprios mapas. Abaixo do seletor, clique na linha da camada Paint desejada. Confira o nome e o contorno de seleção. Clique na miniatura principal, não na miniatura da máscara.",
+        aside: "A camada selecionada recebe a pintura. Verifique o nome antes de traçar.",
     },
     TutorialStep {
-        title: "ESCOLHA A COR ATIVA",
-        text: "A primeira amostra colorida na barra do pincel é a cor ativa. Clique nela para escolher outra. A amostra ao lado é a segunda cor; S troca as duas. G abre o painel Color para ajustes mais precisos. Em uma camada Paint, a amostra muda a cor do pincel; em uma camada Fill, muda a cor do próprio Fill.",
-        aside: "A amostra define a cor aplicada; não é a cor da iluminação do viewport.",
+        title: "3. ESCOLHER A COR",
+        text: "A primeira amostra colorida na barra do pincel é a cor ativa. Clique nela para escolher outra. A amostra ao lado é a segunda cor; S troca as duas. G abre o painel Color para ajustes precisos. Em uma camada Paint, a amostra define a cor do pincel. Em uma camada Fill, ela altera a cor do próprio Fill.",
+        aside: "A cor da amostra não é a cor da iluminação do viewport.",
     },
     TutorialStep {
-        title: "SELECIONE A FERRAMENTA",
-        text: "Paint (tecla 1) aplica o material. Eraser (tecla 2) remove a pintura da camada selecionada. Para pintura normal, confira se o alvo está em Content, e não em Mask ou Bake Fix. A projeção define como o traço é aplicado à superfície.",
-        aside: "Ferramenta e destino são coisas diferentes. Confira os dois.",
+        title: "4. FERRAMENTA E DESTINO",
+        text: "Paint (tecla 1) aplica o material. Eraser (tecla 2) remove a pintura da camada selecionada. Para pintura normal, o destino deve estar em Content, não em Mask ou Bake Fix. Ferramenta e destino são controles diferentes: confira os dois.",
+        aside: "Paint + Content é a combinação normal para pintar uma camada.",
     },
     TutorialStep {
-        title: "AJUSTE O PINCEL",
-        text: "Size controla o diâmetro; Flow controla quanto material se acumula; Hardness controla a dureza da borda; Spacing controla a distância entre carimbos. X + botão direito ajusta o tamanho durante a pintura. Esses controles mudam o traço, não a transparência do material.",
-        aside: "Comece grande e reduza o tamanho para detalhes.",
+        title: "5. AJUSTAR O PINCEL",
+        text: "Size controla o diâmetro; Flow controla o acúmulo do material; Hardness controla a dureza da borda; Spacing controla a distância entre carimbos. X + botão direito ajusta o tamanho durante a pintura. Esses controles alteram o traço, não a transparência do material.",
+        aside: "Comece com um pincel maior e reduza o tamanho para os detalhes.",
     },
     TutorialStep {
-        title: "TRANSPARÊNCIA DO MATERIAL",
-        text: "No topo, ao lado de Roughness e Metallic, marque Opacity para habilitar o canal e ajuste o percentual. 0% é totalmente transparente; 100% é opaco. Isso altera o alpha do material aplicado pelo pincel. Não confunda com Flow ou com a opacidade do traço: são controles diferentes. O canal também precisa estar habilitado em Project > Channels.",
-        aside: "Opacity controla o material. Flow controla a aplicação do pincel.",
+        title: "6. OPACITY DO MATERIAL",
+        text: "Na barra superior, marque Opacity para habilitar o canal e ajuste o percentual ao lado. 0% é totalmente transparente; 100% é opaco. Esse valor altera o alpha do material aplicado pelo pincel. Não confunda Opacity com Flow nem com a opacidade da camada. O canal também precisa estar habilitado em Project > Channels.",
+        aside: "Opacity controla o alpha do material. Flow controla o acúmulo do pincel.",
     },
     TutorialStep {
-        title: "OUTROS CONTROLES DO TOPO",
-        text: "FOV muda o campo de visão da câmera; ↺ restaura o padrão. Roughness define o quanto a superfície é fosca ou brilhante. Metallic controla a resposta metálica. Stabilizer atrasa o pincel em relação ao cursor para suavizar o traço; 0 ou ↺ desativa.",
-        aside: "Os ajustes do material não são os mesmos que os ajustes da câmera.",
+        title: "7. OUTROS CONTROLES SUPERIORES",
+        text: "FOV altera o campo de visão da câmera; ↺ restaura o padrão. Roughness define o quanto a superfície é fosca ou brilhante. Metallic controla a resposta metálica. Stabilizer suaviza o movimento do pincel ao atrasá-lo em relação ao cursor.",
+        aside: "FOV é câmera. Roughness e Metallic são propriedades do material.",
     },
 ];
 
@@ -71,7 +72,7 @@ impl PainterApp {
         }
     }
 
-    /// Reopens the guided first-run flow from Help.
+    /// Reopens the guided painting flow from Help.
     pub(super) fn open_tutorial(&mut self) {
         self.workspace = Workspace::Paint;
         self.docks.show_pane(Workspace::Paint, super::dock::Pane::Layers);
@@ -95,24 +96,6 @@ impl PainterApp {
             return;
         }
 
-        if self.tutorial_image.is_none() {
-            match image::load_from_memory(BASTION_PORTRAIT) {
-                Ok(image) => {
-                    let rgba = image.into_rgba8();
-                    let size = [rgba.width() as usize, rgba.height() as usize];
-                    let pixels = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
-                    self.tutorial_image = Some(ctx.load_texture(
-                        "bastion tutorial portrait",
-                        pixels,
-                        egui::TextureOptions::LINEAR,
-                    ));
-                }
-                Err(error) => {
-                    self.status = format!("Falha ao carregar o retrato de Bastion: {error}");
-                }
-            }
-        }
-
         let screen = ctx.content_rect();
         let step = self.first_run_tutorial_step.min(STEPS.len() - 1);
         let target = match step {
@@ -130,26 +113,21 @@ impl PainterApp {
             6 => self.tutorial_top_controls_target,
             _ => None,
         }
-        .map(|r| r.expand(6.0).intersect(screen));
+        .map(|rect| rect.expand(6.0).intersect(screen));
 
         let painter = ctx.layer_painter(LayerId::new(
             Order::Foreground,
-            Id::unique("bastion_tutorial_dim"),
+            Id::new("material_painter_tutorial_dim"),
         ));
         let dim = Color32::from_black_alpha(150);
-
-        if let Some(target) = target.filter(|r| r.is_positive()) {
-            let top = Rect::from_min_max(screen.min, pos2(screen.right(), target.top()));
-            let bottom = Rect::from_min_max(pos2(screen.left(), target.bottom()), screen.max);
-            let left = Rect::from_min_max(
-                pos2(screen.left(), target.top()),
-                pos2(target.left(), target.bottom()),
-            );
-            let right = Rect::from_min_max(
-                pos2(target.right(), target.top()),
-                pos2(screen.right(), target.bottom()),
-            );
-            for rect in [top, bottom, left, right] {
+        if let Some(target) = target.filter(|rect| rect.is_positive()) {
+            let regions = [
+                Rect::from_min_max(screen.min, pos2(screen.right(), target.top())),
+                Rect::from_min_max(pos2(screen.left(), target.bottom()), screen.max),
+                Rect::from_min_max(pos2(screen.left(), target.top()), pos2(target.left(), target.bottom())),
+                Rect::from_min_max(pos2(target.right(), target.top()), pos2(screen.right(), target.bottom())),
+            ];
+            for rect in regions {
                 if rect.is_positive() {
                     painter.rect_filled(rect, 0.0, dim);
                 }
@@ -157,7 +135,7 @@ impl PainterApp {
             painter.rect_stroke(
                 target,
                 7.0,
-                Stroke::new(2.5, GOLD),
+                Stroke::new(2.5, ACCENT),
                 egui::StrokeKind::Outside,
             );
         } else {
@@ -165,7 +143,7 @@ impl PainterApp {
         }
 
         let width = (screen.width() - 28.0).clamp(300.0, 560.0);
-        let height = (screen.height() * 0.40).clamp(260.0, 310.0);
+        let height = (screen.height() * 0.40).clamp(250.0, 310.0);
         let bubble_pos = if step == 0 {
             pos2(
                 (screen.right() - width - 14.0).max(screen.left() + 10.0),
@@ -189,68 +167,48 @@ impl PainterApp {
                 },
                 bubble_rect.center().y,
             );
-            painter.line_segment([from, center], Stroke::new(2.0, GOLD));
-            painter.circle_filled(center, 4.0, GOLD);
+            painter.line_segment([from, center], Stroke::new(2.0, ACCENT));
+            painter.circle_filled(center, 4.0, ACCENT);
         }
 
-        let step_info = &STEPS[step];
-        egui::Area::new(Id::unique("bastion_first_run_comic"))
+        let current = &STEPS[step];
+        egui::Area::new(Id::new("material_painter_first_run_tutorial"))
             .order(Order::Foreground)
             .fixed_pos(bubble_pos)
             .show(ctx, |ui| {
                 egui::Frame::new()
-                    .fill(Color32::from_rgb(24, 31, 42))
-                    .stroke(Stroke::new(1.8, GOLD))
-                    .inner_margin(egui::Margin::same(10))
+                    .fill(PANEL)
+                    .stroke(Stroke::new(1.8, ACCENT))
+                    .inner_margin(egui::Margin::same(14))
+                    .corner_radius(8.0)
                     .show(ui, |ui| {
-                        ui.set_width(width - 20.0);
+                        ui.set_width(width - 28.0);
                         ui.horizontal(|ui| {
-                            egui::Frame::new()
-                                .fill(Color32::from_rgb(67, 82, 99))
-                                .stroke(Stroke::new(2.0, CYAN))
-                                .inner_margin(egui::Margin::same(4))
-                                .show(ui, |ui| {
-                                    if let Some(texture) = self.tutorial_image.as_ref() {
-                                        ui.add(egui::Image::new((texture.id(), vec2(108.0, 178.0))));
-                                    } else {
-                                        ui.set_min_size(vec2(108.0, 178.0));
-                                        ui.vertical_centered(|ui| {
-                                            ui.add_space(44.0);
-                                            ui.label(egui::RichText::new("BASTION").strong().color(GOLD));
-                                            ui.label(egui::RichText::new("portrait unavailable").small().color(Color32::WHITE));
-                                        });
-                                    }
-                                });
-                            egui::Frame::new()
-                                .fill(Color32::from_rgb(37, 52, 70))
-                                .stroke(Stroke::new(1.0, Color32::from_rgb(72, 126, 154)))
-                                .inner_margin(egui::Margin::same(10))
-                                .show(ui, |ui| {
-                                    // Dedicated reading surface, distinct from the comic frame.
-                                    ui.set_width((width - 164.0).max(136.0));
-                                    ui.vertical(|ui| {
-                                        ui.horizontal(|ui| {
-                                            ui.label(egui::RichText::new("BASTION").strong().color(CYAN));
-                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                ui.label(egui::RichText::new(format!("{}/{}", step + 1, STEPS.len())).small().color(Color32::from_gray(190)));
-                                            });
-                                        });
-                                        ui.add_space(3.0);
-                                        ui.label(egui::RichText::new(step_info.title).strong().size(16.0).color(GOLD));
-                                        ui.add_space(5.0);
-                                        ui.label(egui::RichText::new(step_info.text).size(12.5).color(Color32::from_rgb(242, 245, 249)));
-                                        ui.add_space(7.0);
-                                        egui::Frame::new()
-                                            .fill(Color32::from_rgb(26, 39, 54))
-                                            .stroke(Stroke::new(1.0, Color32::from_rgb(57, 86, 108)))
-                                            .inner_margin(egui::Margin::symmetric(7, 5))
-                                            .show(ui, |ui| {
-                                                ui.label(egui::RichText::new(step_info.aside).italics().size(10.5).color(CYAN));
-                                            });
-                                    });
-                                });
+                            ui.label(egui::RichText::new("MATERIAL PAINTER").strong().color(ACCENT_SOFT));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.label(egui::RichText::new(format!("{} / {}", step + 1, STEPS.len()))
+                                    .small().color(Color32::from_gray(190)));
+                            });
                         });
-                        ui.add_space(2.0);
+                        ui.add_space(5.0);
+                        ui.label(egui::RichText::new(current.title).strong().size(17.0).color(ACCENT));
+                        ui.add_space(5.0);
+                        egui::ScrollArea::vertical()
+                            .max_height((height - 126.0).max(86.0))
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                ui.label(egui::RichText::new(current.text).size(13.0).color(TEXT));
+                            });
+                        ui.add_space(7.0);
+                        egui::Frame::new()
+                            .fill(PANEL_INNER)
+                            .stroke(Stroke::new(1.0, Color32::from_rgb(72, 126, 154)))
+                            .inner_margin(egui::Margin::symmetric(8, 6))
+                            .corner_radius(5.0)
+                            .show(ui, |ui| {
+                                ui.label(egui::RichText::new(current.aside).italics().size(11.0).color(ACCENT_SOFT));
+                            });
+                        ui.add_space(9.0);
                         ui.horizontal(|ui| {
                             if ui.button("Pular tutorial").clicked() {
                                 self.finish_first_run_tutorial();
@@ -261,8 +219,8 @@ impl PainterApp {
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 let label = if step + 1 == STEPS.len() { "Concluir ✓" } else { "Próximo →" };
                                 if ui.add(egui::Button::new(
-                                    egui::RichText::new(label).strong().color(INK)
-                                ).fill(GOLD)).clicked() {
+                                    egui::RichText::new(label).strong().color(Color32::from_rgb(13, 18, 25))
+                                ).fill(ACCENT)).clicked() {
                                     if step + 1 == STEPS.len() {
                                         self.finish_first_run_tutorial();
                                     } else {
@@ -278,5 +236,22 @@ impl PainterApp {
             });
 
         ctx.request_repaint_after(Duration::from_millis(120));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tutorial_has_all_required_painting_topics() {
+        assert_eq!(STEPS.len(), 7);
+        assert!(STEPS[1].text.contains("Texture set"));
+        assert!(STEPS[1].text.contains("camada Paint"));
+        assert!(STEPS[2].text.contains("cor ativa"));
+        assert!(STEPS[5].text.contains("0%"));
+        assert!(STEPS[5].text.contains("100%"));
+        assert!(STEPS[5].text.contains("Project > Channels"));
+        assert!(STEPS.iter().all(|step| !step.text.contains("Bastion")));
     }
 }
