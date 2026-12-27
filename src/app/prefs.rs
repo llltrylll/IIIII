@@ -295,7 +295,7 @@ impl Preferences {
             export_open_folder: b("export_open_folder", d.export_open_folder),
             mcp_on_start: b("mcp_on_start", d.mcp_on_start),
             tutorial_seen: b("tutorial_seen", d.tutorial_seen),
-            tutorial_version: u("tutorial_version", d.tutorial_version as u64, 0, 10) as u32,
+            tutorial_version: u("tutorial_version", d.tutorial_version as u64, 0, u32::MAX as u64) as u32,
             show_welcome: b("show_welcome", d.show_welcome),
             mcp_port: u("mcp_port", d.mcp_port as u64, 1024, 65000) as u16,
             gpu: v["gpu"].as_str().and_then(|k| Gpu::ALL.into_iter().find(|g| g.key() == k)).unwrap_or(d.gpu),

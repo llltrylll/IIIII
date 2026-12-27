@@ -172,10 +172,10 @@ impl PainterApp {
             target.into_iter().collect()
         };
 
-        let painter = ctx.layer_painter(LayerId::new(
-            Order::Foreground,
-            Id::unique("material_painter_tutorial_dim"),
-        ));
+        // Same layer as the card and painted before it. A layer of its own
+        // would be drawn after every window and darken the card too.
+        let card_id = Id::unique("material_painter_first_run_tutorial");
+        let painter = ctx.layer_painter(LayerId::new(Order::Foreground, card_id));
         let dim = Color32::from_black_alpha(150);
         let mut dim_regions = vec![screen];
         for cutout in &spotlight_targets {
@@ -219,39 +219,37 @@ impl PainterApp {
         }
 
         let width = (screen.width() - 28.0).clamp(300.0, 560.0);
-        let height = (screen.height() * 0.40).clamp(250.0, 310.0);
-        let left = screen.left() + 12.0;
-        let right = (screen.right() - width - 12.0).max(left);
-        let top = screen.top() + 12.0;
-        let bottom = (screen.bottom() - height - 12.0).max(top);
-        let bubble_positions = [
-            pos2(right, bottom),
-            pos2(left, bottom),
-            pos2(right, top),
-            pos2(left, top),
+        // The card grows with its text, so it hangs from a screen corner and
+        // this height only serves to choose the corner.
+        let height = 340.0;
+        let corners = [
+            egui::Align2::RIGHT_BOTTOM,
+            egui::Align2::LEFT_BOTTOM,
+            egui::Align2::RIGHT_TOP,
+            egui::Align2::LEFT_TOP,
         ];
+        let area = screen.shrink(12.0);
+        let rect_at = |corner: egui::Align2| corner.align_size_within_rect(vec2(width, height), area);
         // The Layers panel often sits on the right. Move Bastion's card to the
         // corner that least overlaps the active layer, so the callout never hides it.
-        let avoid = layer_target.or(target);
-        let bubble_pos = if step == 0 {
-            pos2(right, top)
-        } else if let Some(avoid) = avoid {
-            let mut best = bubble_positions[0];
-            let mut best_overlap = f32::INFINITY;
-            for candidate in bubble_positions {
-                let candidate_rect = Rect::from_min_size(candidate, vec2(width, height));
-                let overlap = candidate_rect.intersect(avoid);
-                let area = if overlap.is_positive() { overlap.width() * overlap.height() } else { 0.0 };
-                if area < best_overlap {
-                    best_overlap = area;
-                    best = candidate;
-                }
-            }
-            best
+        let corner = if step == 0 {
+            egui::Align2::RIGHT_TOP
+        } else if let Some(avoid) = layer_target.or(target) {
+            let covered = |corner| {
+                let overlap = rect_at(corner).intersect(avoid);
+                if overlap.is_positive() { overlap.area() } else { 0.0 }
+            };
+            corners.into_iter().min_by(|&a, &b| covered(a).total_cmp(&covered(b))).unwrap_or(corners[0])
         } else {
-            bubble_positions[0]
+            corners[0]
         };
-        let bubble_rect = Rect::from_min_size(bubble_pos, vec2(width, height));
+        let offset = vec2(
+            if corner.x() == egui::Align::Max { -12.0 } else { 12.0 },
+            if corner.y() == egui::Align::Max { -12.0 } else { 12.0 },
+        );
+        // Last frame's size: what the callout line has to start from.
+        let measured = ctx.memory(|m| m.area_rect(card_id)).map(|r| r.size());
+        let bubble_rect = corner.align_size_within_rect(measured.unwrap_or(vec2(width, height)), area);
 
         if let Some(target) = target {
             let center = target.center();
@@ -268,9 +266,9 @@ impl PainterApp {
         }
 
         let current = &STEPS[step];
-        egui::Area::new(Id::unique("material_painter_first_run_tutorial"))
+        egui::Area::new(card_id)
             .order(Order::Foreground)
-            .fixed_pos(bubble_pos)
+            .anchor(corner, offset)
             .show(ctx, |ui| {
                 egui::Frame::new()
                     .fill(PANEL)
@@ -303,7 +301,9 @@ impl PainterApp {
                                 .stroke(Stroke::new(1.5, Color32::from_rgb(90, 155, 190)))
                                 .inner_margin(egui::Margin::same(10))
                                 .corner_radius(6.0)
-                                .show(ui, |ui| {
+                                // A frame inherits its parent's layout, here
+                                // horizontal: the card body must stack downward.
+                                .show(ui, |ui| ui.vertical(|ui| {
                                     ui.set_width((width - 164.0).max(120.0));
                                     ui.horizontal(|ui| {
                                         ui.label(egui::RichText::new("BASTION").strong().color(ACCENT_SOFT));
@@ -333,9 +333,14 @@ impl PainterApp {
                                             });
                                     }
                                     ui.add_space(5.0);
+                                    // Scrolls only in a window too short for it.
+                                    // The minimum matters: without it the area
+                                    // stays at the previous step's height.
+                                    let tallest = (screen.height() - 220.0).max(76.0);
                                     egui::ScrollArea::vertical()
-                                        .max_height((height - if step == 1 { 166.0 } else { 142.0 }).max(76.0))
-                                        .auto_shrink([false, false])
+                                        .max_height(tallest)
+                                        .min_scrolled_height(tallest)
+                                        .auto_shrink([false, true])
                                         .show(ui, |ui| {
                                             ui.label(egui::RichText::new(current.text).size(14.5).strong().color(Color32::WHITE));
                                         });
@@ -348,7 +353,7 @@ impl PainterApp {
                                         .show(ui, |ui| {
                                             ui.label(egui::RichText::new(current.aside).italics().size(11.5).strong().color(Color32::from_rgb(135, 224, 255)));
                                         });
-                                });
+                                }));
                         });
                         ui.add_space(8.0);
                         ui.horizontal(|ui| {
