@@ -260,6 +260,34 @@ impl Entry {
         let custom = self.custom.into_iter().map(|m| make(CUSTOM_FORMAT, m)).collect();
         (BakedMaps { maps, custom }, self.report)
     }
+
+    /// Upload only the packed map that contains AO. The Engine's AO replacement
+    /// reads map zero and discards the other four maps; allocating every cached
+    /// channel here would needlessly multiply the peak memory of a refresh.
+    pub fn upload_ao_only(self, device: &wgpu::Device, queue: &wgpu::Queue) -> (BakedMaps, BakeReport) {
+        let usage = LAYER_USAGE | wgpu::TextureUsages::STORAGE_BINDING;
+        let mut cached_maps = self.maps.into_iter();
+        let (res, data) = cached_maps.next().expect("the AO map is present");
+        let ao = Tex::new_without_srgb_view(device, "cached AO map", res, res, MAP_FORMATS[0], usage);
+        let layout = wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(res * gpu::bytes_per_texel(MAP_FORMATS[0])),
+            rows_per_image: Some(res),
+        };
+        queue.write_texture(ao.copy_info(), &data, layout, ao.extent());
+
+        // replace_ambient_occlusion_map intentionally consumes only slot zero.
+        // Tiny correctly typed placeholders avoid uploading unused cached data.
+        let mut ao = Some(ao);
+        let maps = std::array::from_fn(|index| {
+            if index == 0 {
+                ao.take().expect("AO texture is assigned once")
+            } else {
+                Tex::new_without_srgb_view(device, "unused cached map", 1, 1, MAP_FORMATS[index], usage)
+            }
+        });
+        (BakedMaps { maps, custom: Vec::new() }, self.report)
+    }
 }
 
 /// A GPU-to-CPU copy staged on the UI thread. Mapping is asynchronous;
