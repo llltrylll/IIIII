@@ -2316,15 +2316,30 @@ pub struct GpuBaker {
 }
 
 const TILE: u32 = 256;
-/// 128² tiles bound each OpenGL dispatch. The two tiles scheduled per UI
-/// pump are encoded into one queue submission to reduce WGL/driver overhead.
-const GL_TILE: u32 = 128;
-const GL_MAX_IN_FLIGHT: usize = 2;
-const GL_MAX_TILES_PER_PUMP: usize = 2;
+/// 64² tiles are the unit of OpenGL work. How many of them a UI frame submits
+/// follows the measured frame time, and they are encoded into one queue
+/// submission to reduce WGL/driver overhead.
+const GL_TILE: u32 = 64;
+const GL_MIN_TILES: usize = 2;
+const GL_START_TILES: usize = 4;
+const GL_MAX_TILES: usize = 32;
 const CUSTOM_TILE: u32 = 128;
 const GL_CUSTOM_TILE: u32 = 64;
 const MAX_IN_FLIGHT: usize = 3;
 const DILATE: u32 = 16;
+
+/// OpenGL shares the integrated GPU with the viewport: the tiles the next frame
+/// may submit, from how long the last one took. Aims at about 30 frames a
+/// second while baking, without leaving a fast GPU idle.
+fn gl_tile_budget(budget: usize, frame: std::time::Duration) -> usize {
+    if frame > std::time::Duration::from_millis(40) {
+        (budget - budget.div_ceil(4)).max(GL_MIN_TILES)
+    } else if frame < std::time::Duration::from_millis(36) {
+        (budget + 1).min(GL_MAX_TILES)
+    } else {
+        budget
+    }
+}
 
 pub struct BakeRun {
     res: u32,
@@ -2350,6 +2365,9 @@ pub struct BakeRun {
     /// Ray-traced tiles: x, y and the pass (0 occlusion, 1 custom maps).
     tiles: Vec<[u32; 3]>,
     next_tile: usize,
+    /// OpenGL tiles per frame, and when the last frame asked for them.
+    gl_budget: usize,
+    last_pump: Option<std::time::Instant>,
     done_tiles: Arc<AtomicUsize>,
     in_flight: Arc<AtomicUsize>,
     uv_occlusion_tiles: usize,
@@ -3122,6 +3140,8 @@ impl GpuBaker {
             segs,
             tiles,
             next_tile: 0,
+            gl_budget: GL_START_TILES,
+            last_pump: None,
             done_tiles: Arc::new(AtomicUsize::new(0)),
             in_flight: Arc::new(AtomicUsize::new(0)),
             uv_occlusion_tiles,
@@ -3152,19 +3172,21 @@ impl GpuBaker {
         // scheduling frames while a bake is active so queue completion callbacks
         // progress there; never call device.poll from a background thread.
         ctx.request_repaint_after(std::time::Duration::from_millis(16));
-        // OpenGL shares the integrated GPU with viewport presentation. Keep
-        // the per-pump tile budget bounded, but encode those dispatches into one
-        // queue submission to avoid repeated WGL/driver submission overhead.
-        // Vulkan retains 256² tiles and its wider queue for throughput.
-        let max_in_flight = if self.is_gl { GL_MAX_IN_FLIGHT } else { MAX_IN_FLIGHT };
-        let max_tiles_per_pump = if self.is_gl { GL_MAX_TILES_PER_PUMP } else { MAX_IN_FLIGHT };
+        // OpenGL paces its tiles by frame time (`gl_tile_budget`). Vulkan keeps
+        // 256² tiles and a fixed queue for throughput.
+        if self.is_gl {
+            let now = std::time::Instant::now();
+            if let Some(last) = run.last_pump.replace(now) {
+                run.gl_budget = gl_tile_budget(run.gl_budget, now - last);
+            }
+        }
+        let max_in_flight = if self.is_gl { run.gl_budget } else { MAX_IN_FLIGHT };
         let tile_size = if self.is_gl { GL_TILE } else { TILE };
         let already_in_flight = run.in_flight.load(Ordering::Acquire);
         let mut submitted = 0usize;
         let mut encoder = device.create_command_encoder(&Default::default());
         while run.next_tile < run.tiles.len()
             && already_in_flight + submitted < max_in_flight
-            && submitted < max_tiles_per_pump
         {
             let [x, y, pass] = run.tiles[run.next_tile];
             submitted += 1;
@@ -3443,6 +3465,16 @@ pub(crate) mod tests {
             }
             assert_eq!(early.unwrap_or(back >= REQUIRED), expected, "ray pattern {pattern:09b}");
         }
+    }
+
+    #[test]
+    fn gl_tile_budget_follows_the_frame_time() {
+        let ms = std::time::Duration::from_millis;
+        assert_eq!(gl_tile_budget(4, ms(16)), 5);
+        assert_eq!(gl_tile_budget(4, ms(38)), 4);
+        assert_eq!(gl_tile_budget(8, ms(76)), 6);
+        assert_eq!(gl_tile_budget(GL_MIN_TILES, ms(200)), GL_MIN_TILES);
+        assert_eq!(gl_tile_budget(GL_MAX_TILES, ms(16)), GL_MAX_TILES);
     }
 
     /// Two faces on the same UV space, one hidden inside a closed box: the

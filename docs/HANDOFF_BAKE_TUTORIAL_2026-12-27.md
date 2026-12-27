@@ -33,3 +33,9 @@ Owner-confirmed: the AO artifacts are gone. New complaint: speed and stutter.
 - A/B of the draw-order change on a private test model (software GPU): no difference on sets without stacked UVs; +4% and +9% on the two heavily stacked sets (visible faces trace longer rays than buried ones); about +3% over all five sets, plus under 0.5 s of prep.
 - OpenGL scheduling is unchanged since the earlier build (`GL_MAX_TILES_PER_PUMP = 2`; one tile was tried and reverted in `0f5a7ee`).
 - Next: have the owner load the same model a second time in the new build. It should say "Loaded ... cached mesh maps" and be smooth. If it bakes again, the cache is the bug. If only fresh bakes stutter, that is the existing OpenGL pacing and needs its own task, measured on the owner's GPU.
+
+## Follow-up: FPS drops during bake, "could be faster"
+
+- Ray traversal (`intersect` in `bake.wgsl`) now descends straight into the near child instead of pushing it and testing its box a second time. All five packed maps of a private 15k-triangle model are byte-identical; total bake time went from 168 s to 141 s on a software Vulkan GPU (16% less). Not measured on real hardware.
+- OpenGL pacing: tiles are now 64² and the number per frame follows the frame time (`gl_tile_budget`, 2 to 32, aiming near 30 fps) instead of a fixed two 128² tiles. It starts at half the old work per frame. Unit-tested and the GL adapter bake tests pass; the actual fps on the owner's GPU is unverified. Smoother frames can cost some total time.
+- Passed locally: 335 tests, 10 ignored Vulkan bake tests, 2 ignored OpenGL adapter tests.

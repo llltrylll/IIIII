@@ -188,28 +188,28 @@ fn intersect(o: vec3<f32>, d: vec3<f32>, tmax: f32, any_hit: bool) -> Hit {
     let dd = select(d, vec3<f32>(1e-9), abs(d) < vec3<f32>(1e-9));
     let inv = 1.0 / dd;
     var stack: array<u32, 64>;
-    var sp = 1u;
-    stack[0] = 0u;
+    var sp = 0u;
+    var ni = 0u;
+    // A child entered directly was just box-tested by its parent; only the
+    // root and popped nodes (h.t may have shrunk since) need the test.
+    var test = true;
     loop {
-        if (sp == 0u) {
-            break;
-        }
-        sp -= 1u;
-        let ni = stack[sp];
         let a = nodes[ni * 2u];
         let b = nodes[ni * 2u + 1u];
-        let t0 = (a.xyz - o) * inv;
-        let t1 = (b.xyz - o) * inv;
-        let tmn = min(t0, t1);
-        let tmx = max(t0, t1);
-        let tn = max(max(tmn.x, tmn.y), max(tmn.z, 0.0));
-        let tf = min(min(tmx.x, tmx.y), min(tmx.z, h.t));
-        if (tn > tf) {
-            continue;
+        var enter = true;
+        if (test) {
+            let t0 = (a.xyz - o) * inv;
+            let t1 = (b.xyz - o) * inv;
+            let tmn = min(t0, t1);
+            let tmx = max(t0, t1);
+            let tn = max(max(tmn.x, tmn.y), max(tmn.z, 0.0));
+            let tf = min(min(tmx.x, tmx.y), min(tmx.z, h.t));
+            enter = tn <= tf;
         }
+        test = true;
         let first = bitcast<u32>(a.w);
         let count = bitcast<u32>(b.w);
-        if (count > 0u) {
+        if (enter && count > 0u) {
             for (var i = 0u; i < count; i++) {
                 let ti = first + i;
                 if (match_group != 0u) {
@@ -272,25 +272,31 @@ fn intersect(o: vec3<f32>, d: vec3<f32>, tmax: f32, any_hit: bool) -> Hit {
                     }
                 }
             }
-        } else if (sp + 2u <= STACK) {
+        } else if (enter) {
             // Ordered traversal: visit the nearer child first so closest-hit
             // queries shrink h.t early and cull more of the tree.
             let tl = box_entry(first, o, inv, h.t);
             let tr = box_entry(first + 1u, o, inv, h.t);
             if (tl < MISS && tr < MISS) {
-                let near = select(first + 1u, first, tl <= tr);
-                let far = select(first, first + 1u, tl <= tr);
-                stack[sp] = far;
-                stack[sp + 1u] = near;
-                sp += 2u;
-            } else if (tl < MISS) {
-                stack[sp] = first;
-                sp += 1u;
-            } else if (tr < MISS) {
-                stack[sp] = first + 1u;
-                sp += 1u;
+                if (sp < STACK) {
+                    stack[sp] = select(first, first + 1u, tl <= tr);
+                    sp += 1u;
+                }
+                ni = select(first + 1u, first, tl <= tr);
+                test = false;
+                continue;
+            }
+            if (tl < MISS || tr < MISS) {
+                ni = select(first + 1u, first, tl < MISS);
+                test = false;
+                continue;
             }
         }
+        if (sp == 0u) {
+            break;
+        }
+        sp -= 1u;
+        ni = stack[sp];
     }
     return h;
 }
