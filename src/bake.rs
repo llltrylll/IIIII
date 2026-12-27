@@ -3869,8 +3869,9 @@ pub(crate) mod tests {
         );
     }
 
-    /// Two close sheets connected only by a distant side strip belong to
-    /// one geometric component but are not edge-neighbors. The upper sheet
+    /// Two close sheets connected only through a remote single-vertex
+    /// connector belong to one geometric component but are not edge-neighbors.
+    /// The upper sheet
     /// must still occlude the lower sheet in a low-poly self-bake.
     #[test]
     #[ignore]
@@ -3889,11 +3890,12 @@ pub(crate) mod tests {
             Vec3::new( 1.0,  0.003, -1.0),
             Vec3::new( 1.0,  0.003,  1.0),
             Vec3::new(-1.0,  0.003,  1.0),
-            // A side strip at x=1 connects both sheets geometrically.
-            Vec3::new( 1.0, -0.003, -1.0),
-            Vec3::new( 1.0,  0.003, -1.0),
+            // A remote connector triangle joins the sheets through one
+            // welded vertex per sheet, without making their broad faces
+            // topological edge-neighbors.
             Vec3::new( 1.0, -0.003,  1.0),
-            Vec3::new( 1.0,  0.003,  1.0),
+            Vec3::new( 1.0,  0.003, -1.0),
+            Vec3::new( 1.4,  0.000,  0.0),
         ];
         let normals = vec![
             // Deliberately oppose the lower sheet's geometric normal. The
@@ -3902,20 +3904,20 @@ pub(crate) mod tests {
             // because it belongs to the same welded component.
             -Vec3::Y, -Vec3::Y, -Vec3::Y, -Vec3::Y,
             Vec3::Y, Vec3::Y, Vec3::Y, Vec3::Y,
-            Vec3::X, Vec3::X, Vec3::X, Vec3::X,
+            Vec3::X, Vec3::X, Vec3::X,
         ];
         let uvs = vec![
             Vec2::new(0.05, 0.05), Vec2::new(0.45, 0.05),
             Vec2::new(0.45, 0.95), Vec2::new(0.05, 0.95),
             Vec2::new(0.55, 0.05), Vec2::new(0.95, 0.05),
             Vec2::new(0.95, 0.95), Vec2::new(0.55, 0.95),
-            Vec2::new(0.45, 0.05), Vec2::new(0.55, 0.05),
-            Vec2::new(0.45, 0.95), Vec2::new(0.55, 0.95),
+            Vec2::new(0.48, 0.45), Vec2::new(0.52, 0.45),
+            Vec2::new(0.50, 0.55),
         ];
         let indices = vec![
             0, 2, 1, 0, 3, 2,
             4, 6, 5, 4, 7, 6,
-            8, 9, 11, 8, 11, 10,
+            8, 9, 10,
         ];
         let mesh = Mesh::from_parts(
             "Nearby non-adjacent faces in one component".into(),
@@ -3927,8 +3929,8 @@ pub(crate) mod tests {
         let mut settings = BakeSettings::default();
         settings.apply_quality(Quality::Draft);
         settings.maps = 1 << 0;
-        // The gap remains inside the AO cutoff and fold suppression reach,
-        // while the remote connector is outside the shorter test distance.
+        // The gap remains inside the AO cutoff and fold suppression reach;
+        // the remote connector is outside the shorter test distance.
         settings.ao_distance = 0.1;
         let gpu_mesh = GpuMesh::new(&device, &mesh);
         let (maps, report, low_position) =
