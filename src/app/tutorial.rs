@@ -388,7 +388,7 @@ mod tests {
     #[test]
     fn tutorial_has_all_required_painting_topics() {
         assert_eq!(STEPS.len(), 7);
-        assert_eq!(TUTORIAL_VERSION, 10);
+        assert_eq!(TUTORIAL_VERSION, 11);
         assert!(STEPS[1].text.contains("Texture set"));
         assert!(STEPS[1].text.contains("faixa destacada"));
         assert!(STEPS[1].text.contains("camada Paint selecionada"));
