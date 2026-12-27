@@ -123,7 +123,8 @@ jobs:
       - name: Vulkan bake - AO denoiser does not bleed between close parts
         run: "cargo test --locked --bin material_painter bake::tests::bake_ao_denoise_does_not_bleed_between_close_parts -- --ignored --exact --nocapture --test-threads 1"
 
-      # Distinguishes connected-component membership from actual shared-edge adjacency.
+      # Uses tilted opposed shading normals and 64 AO rays to verify
+      # connected-component membership is not mistaken for shared-edge adjacency.
       - name: Vulkan bake - nearby non-adjacent faces in one component still occlude
         run: "cargo test --locked --bin material_painter bake::tests::bake_ao_keeps_nearby_nonadjacent_faces_in_same_component -- --ignored --exact --nocapture --test-threads 1"
 
