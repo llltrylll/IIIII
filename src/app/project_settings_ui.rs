@@ -264,7 +264,7 @@ impl PainterApp {
                 "Recalculate shadows"
             };
             if ui.button(shadow_button)
-                .on_hover_text("Rebake AO for the active Texture Set using only currently visible geometry as targets and occluders. Clicking during another bake queues the request.")
+                .on_hover_text("Run a fresh AO-only GPU bake for the active Texture Set, bypassing the old AO cache. Currently visible geometry is used as targets and occluders; all other baked maps and painted fixes are preserved. Clicking during another bake queues this fresh recalculation.")
                 .clicked()
                 && !self.pending_shadow_recalculation
             {
