@@ -3784,6 +3784,89 @@ pub(crate) mod tests {
         write_pngs(&baked, "pair");
     }
 
+    /// Two close, parallel islands have different AO because the upper
+    /// island occludes the lower one. The denoiser must not transfer the
+    /// lower island's dark result across their narrow UV gutter.
+    #[test]
+    #[ignore]
+    fn bake_ao_denoise_does_not_bleed_between_close_parts() {
+        const RES: u32 = 128;
+        let (device, queue) = gpu();
+
+        let mut positions = Vec::with_capacity(8);
+        let mut normals = Vec::with_capacity(8);
+        let mut uvs = Vec::with_capacity(8);
+        for (y, u0, u1) in [(-0.01, 0.05, 0.4975), (0.01, 0.5025, 0.95)] {
+            positions.extend([
+                Vec3::new(-1.0, y, -1.0),
+                Vec3::new( 1.0, y, -1.0),
+                Vec3::new( 1.0, y,  1.0),
+                Vec3::new(-1.0, y,  1.0),
+            ]);
+            normals.extend([Vec3::Y; 4]);
+            uvs.extend([
+                Vec2::new(u0, 0.05),
+                Vec2::new(u1, 0.05),
+                Vec2::new(u1, 0.95),
+                Vec2::new(u0, 0.95),
+            ]);
+        }
+        // Both islands face +Y. They are separate connected parts, only 0.02
+        // world units apart, and their UV charts are separated by less than
+        // one texel so the screen-space denoiser has tempting cross-part taps.
+        let indices = vec![
+            0, 2, 1, 0, 3, 2,
+            4, 6, 5, 4, 7, 6,
+        ];
+        let mesh = Mesh::from_parts(
+            "Close parallel parts".into(),
+            positions,
+            Some(normals),
+            uvs,
+            indices,
+        );
+        let gpu_mesh = GpuMesh::new(&device, &mesh);
+        let mut settings = BakeSettings::default();
+        settings.apply_quality(Quality::Standard);
+        settings.maps = 1 << 0;
+        let (maps, _report, low_position) =
+            run_bake(&device, &queue, &mesh, &gpu_mesh, &settings, RES);
+
+        let position_bytes = read_texture(&device, &queue, &low_position);
+        let ao_bytes = read_texture(&device, &queue, &maps.maps[MAPS[0].tex]);
+        assert_eq!(position_bytes.len(), (RES * RES * 16) as usize);
+        assert_eq!(ao_bytes.len(), (RES * RES * 4) as usize);
+
+        let mut upper_edge = Vec::new();
+        let mut lower = Vec::new();
+        for (i, (position, ao)) in position_bytes.chunks_exact(16).zip(ao_bytes.chunks_exact(4)).enumerate() {
+            let coverage = f32::from_le_bytes(position[12..16].try_into().unwrap());
+            if coverage <= 0.75 {
+                continue;
+            }
+            let world_y = f32::from_le_bytes(position[4..8].try_into().unwrap());
+            let value = ao[MAPS[0].comp] as f32 / 255.0;
+            let x = i as u32 % RES;
+            if world_y > 0.0 && x < 68 {
+                upper_edge.push(value);
+            } else if world_y < 0.0 {
+                lower.push(value);
+            }
+        }
+        assert!(!upper_edge.is_empty(), "upper UV edge produced no samples");
+        assert!(!lower.is_empty(), "lower plane produced no samples");
+        let upper_mean = upper_edge.iter().sum::<f32>() / upper_edge.len() as f32;
+        let lower_mean = lower.iter().sum::<f32>() / lower.len() as f32;
+        assert!(
+            upper_mean >= 0.98,
+            "the exposed upper part was darkened by the nearby lower part: mean AO {upper_mean:.4}",
+        );
+        assert!(
+            lower_mean < 0.9,
+            "the upper part did not occlude the lower part as expected: mean AO {lower_mean:.4}",
+        );
+    }
+
     /// A single open sheet must not occlude itself. This is a regression
     /// test for grazing rays falling below the geometric surface.
     #[test]
