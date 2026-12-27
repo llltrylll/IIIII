@@ -1,11 +1,12 @@
-//! Guided painting tutorial for Material Painter. It highlights the real controls
-//! in the current Paint workspace and does not depend on a fictional helper or portrait.
+//! Guided painting tutorial for Material Painter, presented by Bastion.
 use super::{PainterApp, Workspace};
 use eframe::egui;
 use egui::{Color32, Id, LayerId, Order, Rect, Stroke, pos2, vec2};
 use std::time::Duration;
 
-pub(super) const TUTORIAL_VERSION: u32 = 8;
+pub(super) const TUTORIAL_VERSION: u32 = 9;
+const BASTION_PORTRAIT: &[u8] =
+    include_bytes!("../../assets/tutorial/bastion/bastion_portrait.png");
 
 const ACCENT: Color32 = Color32::from_rgb(255, 196, 76);
 const ACCENT_SOFT: Color32 = Color32::from_rgb(88, 205, 255);
@@ -27,7 +28,7 @@ const STEPS: [TutorialStep; 7] = [
     },
     TutorialStep {
         title: "2. ESCOLHER TEXTURE SET E CAMADA",
-        text: "No painel Layers, o seletor Texture set escolhe o material do modelo que será editado. Cada Texture Set tem sua própria pilha e seus próprios mapas. Abaixo do seletor, clique na linha da camada Paint desejada. Confira o nome e o contorno de seleção. Clique na miniatura principal, não na miniatura da máscara.",
+        text: "No painel Layers, o seletor Texture set escolhe o material do modelo que será editado. Cada Texture Set tem sua própria pilha e seus próprios mapas. A linha contornada em dourado é a camada atualmente selecionada e recebe a pintura. Para trocar, clique na linha de outra camada Paint. Clique na miniatura principal, não na miniatura da máscara.",
         aside: "A camada selecionada recebe a pintura. Verifique o nome antes de traçar.",
     },
     TutorialStep {
@@ -89,11 +90,30 @@ impl PainterApp {
         self.tutorial_size_target = None;
         self.tutorial_opacity_target = None;
         self.tutorial_top_controls_target = None;
+        self.tutorial_layer_name = None;
     }
 
     pub(super) fn first_run_tutorial(&mut self, ctx: &egui::Context) {
         if !self.first_run_tutorial_open || self.workspace != Workspace::Paint {
             return;
+        }
+
+        if self.tutorial_image.is_none() {
+            match image::load_from_memory(BASTION_PORTRAIT) {
+                Ok(image) => {
+                    let rgba = image.into_rgba8();
+                    let size = [rgba.width() as usize, rgba.height() as usize];
+                    let pixels = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+                    self.tutorial_image = Some(ctx.load_texture(
+                        "bastion tutorial portrait",
+                        pixels,
+                        egui::TextureOptions::LINEAR,
+                    ));
+                }
+                Err(error) => {
+                    self.status = format!("Falha ao carregar o retrato de Bastion: {error}");
+                }
+            }
         }
 
         let screen = ctx.content_rect();
@@ -114,6 +134,7 @@ impl PainterApp {
             _ => None,
         }
         .map(|rect| rect.expand(6.0).intersect(screen));
+        let layer_target = self.tutorial_layer_target.map(|rect| rect.expand(6.0).intersect(screen));
 
         let painter = ctx.layer_painter(LayerId::new(
             Order::Foreground,
@@ -144,16 +165,36 @@ impl PainterApp {
 
         let width = (screen.width() - 28.0).clamp(300.0, 560.0);
         let height = (screen.height() * 0.40).clamp(250.0, 310.0);
+        let left = screen.left() + 12.0;
+        let right = (screen.right() - width - 12.0).max(left);
+        let top = screen.top() + 12.0;
+        let bottom = (screen.bottom() - height - 12.0).max(top);
+        let bubble_positions = [
+            pos2(right, bottom),
+            pos2(left, bottom),
+            pos2(right, top),
+            pos2(left, top),
+        ];
+        // The Layers panel often sits on the right. Move Bastion's card to the
+        // corner that least overlaps the active layer, so the callout never hides it.
+        let avoid = layer_target.or(target);
         let bubble_pos = if step == 0 {
-            pos2(
-                (screen.right() - width - 14.0).max(screen.left() + 10.0),
-                screen.top() + 12.0,
-            )
+            pos2(right, top)
+        } else if let Some(avoid) = avoid {
+            let mut best = bubble_positions[0];
+            let mut best_overlap = f32::INFINITY;
+            for candidate in bubble_positions {
+                let candidate_rect = Rect::from_min_size(candidate, vec2(width, height));
+                let overlap = candidate_rect.intersect(avoid);
+                let area = if overlap.is_positive() { overlap.width() * overlap.height() } else { 0.0 };
+                if area < best_overlap {
+                    best_overlap = area;
+                    best = candidate;
+                }
+            }
+            best
         } else {
-            pos2(
-                (screen.right() - width - 16.0).max(screen.left() + 10.0),
-                (screen.bottom() - height - 16.0).max(screen.top() + 10.0),
-            )
+            bubble_positions[0]
         };
         let bubble_rect = Rect::from_min_size(bubble_pos, vec2(width, height));
 
@@ -178,37 +219,83 @@ impl PainterApp {
             .show(ctx, |ui| {
                 egui::Frame::new()
                     .fill(PANEL)
-                    .stroke(Stroke::new(1.8, ACCENT))
-                    .inner_margin(egui::Margin::same(14))
+                    .stroke(Stroke::new(2.0, ACCENT))
+                    .inner_margin(egui::Margin::same(10))
                     .corner_radius(8.0)
                     .show(ui, |ui| {
-                        ui.set_width(width - 28.0);
+                        ui.set_width(width - 20.0);
                         ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new("MATERIAL PAINTER").strong().color(ACCENT_SOFT));
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.label(egui::RichText::new(format!("{} / {}", step + 1, STEPS.len()))
-                                    .small().color(Color32::from_gray(190)));
-                            });
+                            egui::Frame::new()
+                                .fill(Color32::from_rgb(58, 76, 96))
+                                .stroke(Stroke::new(2.0, ACCENT_SOFT))
+                                .inner_margin(egui::Margin::same(4))
+                                .corner_radius(6.0)
+                                .show(ui, |ui| {
+                                    if let Some(texture) = self.tutorial_image.as_ref() {
+                                        ui.add(egui::Image::new((texture.id(), vec2(108.0, 178.0))));
+                                    } else {
+                                        ui.set_min_size(vec2(108.0, 178.0));
+                                        ui.vertical_centered(|ui| {
+                                            ui.add_space(42.0);
+                                            ui.label(egui::RichText::new("BASTION").strong().color(ACCENT));
+                                            ui.label(egui::RichText::new("retrato indisponível").small().color(Color32::WHITE));
+                                        });
+                                    }
+                                });
+                            ui.add_space(7.0);
+                            egui::Frame::new()
+                                .fill(PANEL_INNER)
+                                .stroke(Stroke::new(1.5, Color32::from_rgb(90, 155, 190)))
+                                .inner_margin(egui::Margin::same(10))
+                                .corner_radius(6.0)
+                                .show(ui, |ui| {
+                                    ui.set_width((width - 164.0).max(120.0));
+                                    ui.horizontal(|ui| {
+                                        ui.label(egui::RichText::new("BASTION").strong().color(ACCENT_SOFT));
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            ui.label(egui::RichText::new(format!("{} / {}", step + 1, STEPS.len()))
+                                                .small().strong().color(Color32::WHITE));
+                                        });
+                                    });
+                                    ui.add_space(4.0);
+                                    ui.label(egui::RichText::new(current.title).strong().size(17.0).color(ACCENT));
+                                    if step == 1 {
+                                        ui.add_space(4.0);
+                                        egui::Frame::new()
+                                            .fill(Color32::from_rgb(23, 67, 58))
+                                            .stroke(Stroke::new(1.5, Color32::from_rgb(89, 220, 166)))
+                                            .inner_margin(egui::Margin::symmetric(7, 5))
+                                            .corner_radius(4.0)
+                                            .show(ui, |ui| {
+                                                ui.horizontal_wrapped(|ui| {
+                                                    ui.label(egui::RichText::new("CAMADA DESTACADA").strong().size(10.5).color(Color32::from_rgb(140, 255, 205)));
+                                                    if let Some(name) = self.tutorial_layer_name.as_deref() {
+                                                        ui.label(egui::RichText::new(name).strong().size(11.5).color(Color32::WHITE));
+                                                    } else {
+                                                        ui.label(egui::RichText::new("Selecione uma camada Paint").strong().color(Color32::WHITE));
+                                                    }
+                                                });
+                                            });
+                                    }
+                                    ui.add_space(5.0);
+                                    egui::ScrollArea::vertical()
+                                        .max_height((height - if step == 1 { 166.0 } else { 142.0 }).max(76.0))
+                                        .auto_shrink([false, false])
+                                        .show(ui, |ui| {
+                                            ui.label(egui::RichText::new(current.text).size(13.5).color(Color32::WHITE));
+                                        });
+                                    ui.add_space(6.0);
+                                    egui::Frame::new()
+                                        .fill(Color32::from_rgb(22, 42, 58))
+                                        .stroke(Stroke::new(1.0, Color32::from_rgb(83, 145, 178)))
+                                        .inner_margin(egui::Margin::symmetric(8, 6))
+                                        .corner_radius(5.0)
+                                        .show(ui, |ui| {
+                                            ui.label(egui::RichText::new(current.aside).italics().size(11.5).strong().color(Color32::from_rgb(135, 224, 255)));
+                                        });
+                                });
                         });
-                        ui.add_space(5.0);
-                        ui.label(egui::RichText::new(current.title).strong().size(17.0).color(ACCENT));
-                        ui.add_space(5.0);
-                        egui::ScrollArea::vertical()
-                            .max_height((height - 126.0).max(86.0))
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| {
-                                ui.label(egui::RichText::new(current.text).size(13.0).color(TEXT));
-                            });
-                        ui.add_space(7.0);
-                        egui::Frame::new()
-                            .fill(PANEL_INNER)
-                            .stroke(Stroke::new(1.0, Color32::from_rgb(72, 126, 154)))
-                            .inner_margin(egui::Margin::symmetric(8, 6))
-                            .corner_radius(5.0)
-                            .show(ui, |ui| {
-                                ui.label(egui::RichText::new(current.aside).italics().size(11.0).color(ACCENT_SOFT));
-                            });
-                        ui.add_space(9.0);
+                        ui.add_space(8.0);
                         ui.horizontal(|ui| {
                             if ui.button("Pular tutorial").clicked() {
                                 self.finish_first_run_tutorial();
@@ -247,11 +334,14 @@ mod tests {
     fn tutorial_has_all_required_painting_topics() {
         assert_eq!(STEPS.len(), 7);
         assert!(STEPS[1].text.contains("Texture set"));
+        assert!(STEPS[1].text.contains("contornada em dourado"));
         assert!(STEPS[1].text.contains("camada Paint"));
         assert!(STEPS[2].text.contains("cor ativa"));
+        assert!(BASTION_PORTRAIT.starts_with(b"\x89PNG\r\n\x1a\n"));
         assert!(STEPS[5].text.contains("0%"));
         assert!(STEPS[5].text.contains("100%"));
         assert!(STEPS[5].text.contains("Project > Channels"));
-        assert!(STEPS.iter().all(|step| !step.text.contains("Bastion")));
+        assert!(STEPS.iter().any(|step| step.title.contains("CAMADA")));
+        assert!(STEPS.iter().all(|step| !step.text.contains("portrait unavailable")));
     }
 }
