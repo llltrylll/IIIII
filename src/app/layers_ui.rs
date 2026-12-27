@@ -119,7 +119,8 @@ impl PainterApp {
         {
             // The selected Paint layer is the exact content destination. Avoid
             // issuing a scroll request every frame once the row is visible.
-            if !ui.clip_rect().contains_rect(rect) {
+            let clip = ui.clip_rect();
+            if rect.top() < clip.top() || rect.bottom() > clip.bottom() {
                 ui.scroll_to_rect(rect, Some(egui::Align::Center));
             }
             self.tutorial_layer_target = Some(rect);
