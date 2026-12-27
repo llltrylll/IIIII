@@ -79,6 +79,32 @@ impl PainterApp {
         self.docks.show_pane(Workspace::Paint, super::dock::Pane::Layers);
         self.tool = super::Tool::Paint;
         self.target = crate::undo::StrokeTarget::Content;
+
+        // The layer callout must point at an actual Paint layer, not a Fill or
+        // Folder that happened to be selected before Help was opened.
+        let selected_is_visible_paint = self.selected < self.engine.layers.len()
+            && self.engine.layers[self.selected].visible
+            && matches!(&self.engine.layers[self.selected].content, crate::engine::Content::Paint(_));
+        let paint_layer = if selected_is_visible_paint {
+            Some(self.selected)
+        } else {
+            self.engine.layers.iter().enumerate().rev()
+                .find(|(_, layer)| layer.visible && matches!(&layer.content, crate::engine::Content::Paint(_)))
+                .map(|(index, _)| index)
+                .or_else(|| self.engine.layers.iter().enumerate().rev()
+                    .find(|(_, layer)| matches!(&layer.content, crate::engine::Content::Paint(_)))
+                    .map(|(index, _)| index))
+        };
+        if let Some(index) = paint_layer {
+            self.selected = index;
+            let ancestors: Vec<usize> = self.engine.ancestors(index).collect();
+            for ancestor in ancestors {
+                if let crate::engine::Content::Folder(folder) = &mut self.engine.layers[ancestor].content {
+                    folder.open = true;
+                }
+            }
+        }
+
         self.first_run_tutorial_open = true;
         self.first_run_tutorial_step = 0;
         self.show_welcome = true;
