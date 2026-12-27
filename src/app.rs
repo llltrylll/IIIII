@@ -1077,6 +1077,9 @@ pub struct PainterApp {
     tutorial_size_target: Option<Rect>,
     tutorial_opacity_target: Option<Rect>,
     tutorial_top_controls_target: Option<Rect>,
+    /// Live name of the content layer highlighted by the tutorial.
+    tutorial_layer_name: Option<String>,
+    tutorial_image: Option<egui::TextureHandle>,
     show_about: bool,
     /// The welcome window (startup, or Help → Welcome).
     show_welcome: bool,
@@ -2747,6 +2750,8 @@ impl PainterApp {
             tutorial_size_target: None,
             tutorial_opacity_target: None,
             tutorial_top_controls_target: None,
+            tutorial_layer_name: None,
+            tutorial_image: None,
             show_about: false,
             show_welcome,
             welcome_tex: None,
@@ -6536,6 +6541,7 @@ impl eframe::App for PainterApp {
         self.tutorial_import_target = None;
         self.tutorial_texture_set_target = None;
         self.tutorial_layer_target = None;
+        self.tutorial_layer_name = None;
         self.tutorial_color_target = None;
         self.tutorial_tool_target = None;
         self.tutorial_size_target = None;
