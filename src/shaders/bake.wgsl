@@ -104,8 +104,16 @@ fn tri_position(ti: u32, corner: u32) -> vec3<f32> {
 // This keeps fold suppression to three integer comparisons per hit, instead
 // of reloading six triangle vertices and doing positional float comparisons.
 fn shares_fold_edge(candidate: u32) -> bool {
+    if (fold_triangle == 0xffffffffu) {
+        return false;
+    }
     let neighbors = fold_neighbors[fold_triangle];
-    return candidate == neighbors.x || candidate == neighbors.y || candidate == neighbors.z;
+    // The source triangle itself must be suppressed too; the three stored
+    // entries are its edge-neighbors, not a list including itself.
+    return candidate == fold_triangle
+        || candidate == neighbors.x
+        || candidate == neighbors.y
+        || candidate == neighbors.z;
 }
 fn tri_normal(ti: u32, corner: u32) -> vec3<f32> {
     let vi = bake_triangles[ti].indices[corner];
