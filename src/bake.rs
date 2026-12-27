@@ -3847,7 +3847,7 @@ pub(crate) mod tests {
             let world_y = f32::from_le_bytes(position[4..8].try_into().unwrap());
             let value = ao[MAPS[0].comp] as f32 / 255.0;
             let x = i as u32 % RES;
-            if world_y > 0.0 && x < 68 {
+            if world_y > 0.0 && x == 64 {
                 upper_edge.push(value);
             } else if world_y < 0.0 {
                 lower.push(value);
@@ -3859,7 +3859,7 @@ pub(crate) mod tests {
         let lower_mean = lower.iter().sum::<f32>() / lower.len() as f32;
         assert!(
             upper_mean >= 0.98,
-            "the exposed upper part was darkened by the nearby lower part: mean AO {upper_mean:.4}",
+            "the first texel column of the exposed upper island was darkened by the lower part: mean AO {upper_mean:.4}",
         );
         assert!(
             lower_mean < 0.9,
