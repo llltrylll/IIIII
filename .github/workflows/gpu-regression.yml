@@ -123,6 +123,9 @@ jobs:
       - name: Vulkan bake - AO denoiser does not bleed between close parts
         run: "cargo test --locked --bin material_painter bake::tests::bake_ao_denoise_does_not_bleed_between_close_parts -- --ignored --exact --nocapture --test-threads 1"
 
+      - name: Vulkan bake - nearby non-adjacent faces in one component still occlude
+        run: "cargo test --locked --bin material_painter bake::tests::bake_ao_keeps_nearby_nonadjacent_faces_in_same_component -- --ignored --exact --nocapture --test-threads 1"
+
       - name: Vulkan bake - AO detects occlusion and skipped maps stay neutral
         run: "cargo test --locked --bin material_painter bake::tests::bake_skips_maps_left_out -- --ignored --exact --nocapture --test-threads 1"
 

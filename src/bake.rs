@@ -2455,6 +2455,7 @@ impl GpuBaker {
             &[
                 (0, Uniform),
                 (1, uv_tex),
+                (3, uv_tex),
                 (4, Storage(false)),
                 (5, Storage(false)),
                 (6, Storage(false)),
@@ -2994,6 +2995,7 @@ impl GpuBaker {
                     vec![
                         (0, ubuf.as_entire_binding()),
                         (1, v(&run.low[0])),
+                        (3, v(&run.low[2])),
                         (4, run.nodes.as_entire_binding()),
                         (5, run.bake_vertices.as_entire_binding()),
                         (6, run.bake_triangles.as_entire_binding()),
@@ -3865,6 +3867,96 @@ pub(crate) mod tests {
             lower_mean < 0.9,
             "the upper part did not occlude the lower part as expected: mean AO {lower_mean:.4}",
         );
+    }
+
+    /// Two close sheets connected only by a distant side strip belong to
+    /// one geometric component but are not edge-neighbors. The upper sheet
+    /// must still occlude the lower sheet in a low-poly self-bake.
+    #[test]
+    #[ignore]
+    fn bake_ao_keeps_nearby_nonadjacent_faces_in_same_component() {
+        const RES: u32 = 128;
+        let (device, queue) = gpu();
+
+        let positions = vec![
+            // Lower sheet.
+            Vec3::new(-1.0, -0.01, -1.0),
+            Vec3::new( 1.0, -0.01, -1.0),
+            Vec3::new( 1.0, -0.01,  1.0),
+            Vec3::new(-1.0, -0.01,  1.0),
+            // Upper sheet: only 0.02 units above the lower one.
+            Vec3::new(-1.0,  0.01, -1.0),
+            Vec3::new( 1.0,  0.01, -1.0),
+            Vec3::new( 1.0,  0.01,  1.0),
+            Vec3::new(-1.0,  0.01,  1.0),
+            // A side strip at x=1 connects both sheets geometrically.
+            Vec3::new( 1.0, -0.01, -1.0),
+            Vec3::new( 1.0,  0.01, -1.0),
+            Vec3::new( 1.0, -0.01,  1.0),
+            Vec3::new( 1.0,  0.01,  1.0),
+        ];
+        let normals = vec![
+            Vec3::Y, Vec3::Y, Vec3::Y, Vec3::Y,
+            Vec3::Y, Vec3::Y, Vec3::Y, Vec3::Y,
+            Vec3::X, Vec3::X, Vec3::X, Vec3::X,
+        ];
+        let uvs = vec![
+            Vec2::new(0.05, 0.05), Vec2::new(0.45, 0.05),
+            Vec2::new(0.45, 0.95), Vec2::new(0.05, 0.95),
+            Vec2::new(0.55, 0.05), Vec2::new(0.95, 0.05),
+            Vec2::new(0.95, 0.95), Vec2::new(0.55, 0.95),
+            Vec2::new(0.45, 0.05), Vec2::new(0.55, 0.05),
+            Vec2::new(0.45, 0.95), Vec2::new(0.55, 0.95),
+        ];
+        let indices = vec![
+            0, 2, 1, 0, 3, 2,
+            4, 6, 5, 4, 7, 6,
+            8, 9, 11, 8, 11, 10,
+        ];
+        let mesh = Mesh::from_parts(
+            "Nearby non-adjacent faces in one component".into(),
+            positions,
+            Some(normals),
+            uvs,
+            indices,
+        );
+        let mut settings = BakeSettings::default();
+        settings.apply_quality(Quality::Draft);
+        settings.maps = 1 << 0;
+        let gpu_mesh = GpuMesh::new(&device, &mesh);
+        let (maps, report, low_position) =
+            run_bake(&device, &queue, &mesh, &gpu_mesh, &settings, RES);
+        assert_eq!(report.parts, 1, "the side strip should connect both sheets into one component");
+
+        let position_bytes = read_texture(&device, &queue, &low_position);
+        let ao_texture = &maps.maps[MAPS[0].tex];
+        let ao_bytes = read_texture(&device, &queue, ao_texture);
+        let mut upper = Vec::new();
+        let mut lower = Vec::new();
+        for (position, ao) in position_bytes.chunks_exact(16).zip(ao_bytes.chunks_exact(4)) {
+            let coverage = f32::from_le_bytes(position[12..16].try_into().unwrap());
+            if coverage <= 0.75 {
+                continue;
+            }
+            let x = f32::from_le_bytes(position[0..4].try_into().unwrap());
+            let y = f32::from_le_bytes(position[4..8].try_into().unwrap());
+            let z = f32::from_le_bytes(position[8..12].try_into().unwrap());
+            if x.abs() > 0.7 || z.abs() > 0.7 {
+                continue;
+            }
+            let value = ao[MAPS[0].comp] as f32 / 255.0;
+            if y > 0.0 {
+                upper.push(value);
+            } else {
+                lower.push(value);
+            }
+        }
+        assert!(!upper.is_empty(), "upper sheet produced no AO samples");
+        assert!(!lower.is_empty(), "lower sheet produced no AO samples");
+        let upper_mean = upper.iter().sum::<f32>() / upper.len() as f32;
+        let lower_mean = lower.iter().sum::<f32>() / lower.len() as f32;
+        assert!(upper_mean >= 0.98, "upper exposed sheet should remain bright: {upper_mean:.4}");
+        assert!(lower_mean < 0.85, "nearby same-component sheet was wrongly ignored by AO: {lower_mean:.4}");
     }
 
     /// A single open sheet must not occlude itself. This is a regression

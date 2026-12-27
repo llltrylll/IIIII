@@ -98,6 +98,36 @@ fn tri_position(ti: u32, corner: u32) -> vec3<f32> {
     let p = bake_vertices[vi].position;
     return vec3<f32>(p[0], p[1], p[2]);
 }
+
+// Match the same positional welding used by the CPU connected-component
+// builder. Imported hard/UV seams may duplicate vertex indices while keeping
+// the exact same geometric edge.
+fn same_welded_position(a: vec3<f32>, b: vec3<f32>) -> bool {
+    return all(round(a * 1e4) == round(b * 1e4));
+}
+
+fn shares_fold_edge(candidate: u32) -> bool {
+    if (fold_triangle == 0xffffffffu) {
+        return false;
+    }
+    let s0 = tri_position(fold_triangle, 0u);
+    let s1 = tri_position(fold_triangle, 1u);
+    let s2 = tri_position(fold_triangle, 2u);
+    let c0 = tri_position(candidate, 0u);
+    let c1 = tri_position(candidate, 1u);
+    let c2 = tri_position(candidate, 2u);
+    var shared = 0u;
+    if (same_welded_position(s0, c0) || same_welded_position(s0, c1) || same_welded_position(s0, c2)) {
+        shared += 1u;
+    }
+    if (same_welded_position(s1, c0) || same_welded_position(s1, c1) || same_welded_position(s1, c2)) {
+        shared += 1u;
+    }
+    if (same_welded_position(s2, c0) || same_welded_position(s2, c1) || same_welded_position(s2, c2)) {
+        shared += 1u;
+    }
+    return shared >= 2u;
+}
 fn tri_normal(ti: u32, corner: u32) -> vec3<f32> {
     let vi = bake_triangles[ti].indices[corner];
     let n = bake_vertices[vi].normal_curvature;
@@ -119,6 +149,10 @@ var<private> match_group: u32 = 0u;
 var<private> fold_reach: f32 = 0.0;
 var<private> fold_n: vec3<f32> = vec3<f32>(0.0, 0.0, 1.0);
 var<private> fold_part: u32 = 0xffffffffu;
+// Low-poly self-bakes know the exact source triangle from low_tan.w. Use it
+// to restrict fold suppression to true edge-neighbors, not every nearby face
+// in the same connected component.
+var<private> fold_triangle: u32 = 0xffffffffu;
 const FOLD_COS: f32 = 0.7071;
 
 // Rays ignore every triangle of this part (contact maps look for the other
@@ -228,10 +262,17 @@ fn intersect(o: vec3<f32>, d: vec3<f32>, tmax: f32, any_hit: bool) -> Hit {
                     continue;
                 }
                 if (t > 0.0 && t < fold_reach && bake_triangles[ti].metadata[0] == fold_part) {
-                    // The face normal on the side the ray arrives from.
-                    let gn = normalize(cross(e1, e2));
-                    if (dot(select(gn, -gn, dot(gn, d) > 0.0), fold_n) > FOLD_COS) {
-                        continue;
+                    // In a low-poly self-bake, suppress only the current
+                    // triangle and its actual edge-neighbors. A different
+                    // surface can belong to the same connected mesh (a folded
+                    // cloth panel beside a torso, for example) without being
+                    // a local continuation; it must still cast AO.
+                    let is_fold_neighbor = fold_triangle == 0xffffffffu || shares_fold_edge(ti);
+                    if (is_fold_neighbor) {
+                        let gn = safe_normalize(cross(e1, e2), fold_n);
+                        if (dot(select(gn, -gn, dot(gn, d) > 0.0), fold_n) > FOLD_COS) {
+                            continue;
+                        }
                     }
                 }
                 if (t > 0.0 && t < h.t) {
@@ -899,6 +940,13 @@ fn cs_occlusion(@builtin(global_invocation_id) gid: vec3<u32>) {
     fold_reach = min(max(texel * 1.5, tri_size), u.b.y * 0.1);
     fold_n = n;
     fold_part = select(NONE, u32(geo_part), geo_part >= 0.0);
+    fold_triangle = NONE;
+    if (u.d.w > 0.5) {
+        let source_tangent = textureLoad(low_tan, c, 0);
+        if (abs(source_tangent.w) > 1.5) {
+            fold_triangle = u32(abs(source_tangent.w) + 0.5) - 2u;
+        }
+    }
     let ao_n = u32(u.b.x);
     var open = 0.0;
     var cav_open = 0.0;
@@ -928,6 +976,7 @@ fn cs_occlusion(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     early_hit_distance = 0.0;
     fold_reach = 0.0;
+    fold_triangle = NONE;
     var ao = select(1.0, open / f32(ao_n), ao_n > 0u);
     var cavity = select(1.0, cav_open / f32(ao_n), ao_n > 0u);
     // A point buried inside another part (where a ball sinks into its base)

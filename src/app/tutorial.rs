@@ -4,7 +4,7 @@ use eframe::egui;
 use egui::{Color32, Id, LayerId, Order, Rect, Stroke, pos2, vec2};
 use std::time::Duration;
 
-pub(super) const TUTORIAL_VERSION: u32 = 9;
+pub(super) const TUTORIAL_VERSION: u32 = 10;
 const BASTION_PORTRAIT: &[u8] =
     include_bytes!("../../assets/tutorial/bastion/bastion_portrait.png");
 
@@ -27,9 +27,9 @@ const STEPS: [TutorialStep; 7] = [
         aside: "Sem uma malha importada, não há superfície para pintar.",
     },
     TutorialStep {
-        title: "2. ESCOLHER TEXTURE SET E CAMADA",
-        text: "No painel Layers, o seletor Texture set escolhe o material do modelo que será editado. Cada Texture Set tem sua própria pilha e seus próprios mapas. A linha contornada em dourado é a camada atualmente selecionada e recebe a pintura. Para trocar, clique na linha de outra camada Paint. Clique na miniatura principal, não na miniatura da máscara.",
-        aside: "A camada selecionada recebe a pintura. Verifique o nome antes de traçar.",
+        title: "2. TEXTURE SET E CAMADA ATIVA",
+        text: "Em Layers, o seletor Texture set escolhe qual material será editado. A faixa destacada abaixo identifica a camada Paint selecionada. O nome mostrado no quadro verde é exatamente a camada que receberá o próximo traço. Para mudar, clique na linha de outra camada Paint. Não clique no olho nem na miniatura da máscara.",
+        aside: "Confira o nome destacado antes de pintar. Esse é o destino do próximo traço.",
     },
     TutorialStep {
         title: "3. ESCOLHER A COR",
@@ -144,14 +144,16 @@ impl PainterApp {
 
         let screen = ctx.content_rect();
         let step = self.first_run_tutorial_step.min(STEPS.len() - 1);
+        // Step 2 has two independent targets. Keep separate cutouts so the
+        // Texture Set selector and the actual selected Paint row are both
+        // visible; a union rectangle leaves a large, misleading dark gap.
+        let texture_set_target = self.tutorial_texture_set_target
+            .map(|rect| rect.expand(6.0).intersect(screen));
+        let layer_target = self.tutorial_layer_target
+            .map(|rect| rect.expand(6.0).intersect(screen));
         let target = match step {
             0 => self.tutorial_import_target,
-            1 => match (self.tutorial_texture_set_target, self.tutorial_layer_target) {
-                (Some(set), Some(layer)) => Some(set.union(layer)),
-                (Some(set), None) => Some(set),
-                (None, Some(layer)) => Some(layer),
-                (None, None) => None,
-            },
+            1 => layer_target.or(texture_set_target),
             2 => self.tutorial_color_target,
             3 => self.tutorial_tool_target,
             4 => self.tutorial_size_target,
@@ -160,33 +162,56 @@ impl PainterApp {
             _ => None,
         }
         .map(|rect| rect.expand(6.0).intersect(screen));
-        let layer_target = self.tutorial_layer_target.map(|rect| rect.expand(6.0).intersect(screen));
+        let spotlight_targets: Vec<Rect> = if step == 1 {
+            [texture_set_target, layer_target].into_iter().flatten().collect()
+        } else {
+            target.into_iter().collect()
+        };
 
         let painter = ctx.layer_painter(LayerId::new(
             Order::Foreground,
             Id::unique("material_painter_tutorial_dim"),
         ));
         let dim = Color32::from_black_alpha(150);
-        if let Some(target) = target.filter(|rect| rect.is_positive()) {
-            let regions = [
-                Rect::from_min_max(screen.min, pos2(screen.right(), target.top())),
-                Rect::from_min_max(pos2(screen.left(), target.bottom()), screen.max),
-                Rect::from_min_max(pos2(screen.left(), target.top()), pos2(target.left(), target.bottom())),
-                Rect::from_min_max(pos2(target.right(), target.top()), pos2(screen.right(), target.bottom())),
-            ];
-            for rect in regions {
-                if rect.is_positive() {
-                    painter.rect_filled(rect, 0.0, dim);
+        let mut dim_regions = vec![screen];
+        for cutout in &spotlight_targets {
+            let mut remaining = Vec::with_capacity(dim_regions.len() + 3);
+            for region in dim_regions {
+                let overlap = region.intersect(*cutout);
+                if !overlap.is_positive() {
+                    remaining.push(region);
+                    continue;
+                }
+                let pieces = [
+                    Rect::from_min_max(region.min, pos2(region.right(), overlap.top())),
+                    Rect::from_min_max(pos2(region.left(), overlap.bottom()), region.max),
+                    Rect::from_min_max(pos2(region.left(), overlap.top()), pos2(overlap.left(), overlap.bottom())),
+                    Rect::from_min_max(pos2(overlap.right(), overlap.top()), pos2(region.right(), overlap.bottom())),
+                ];
+                for piece in pieces {
+                    if piece.is_positive() {
+                        remaining.push(piece);
+                    }
                 }
             }
+            dim_regions = remaining;
+        }
+        for region in dim_regions {
+            painter.rect_filled(region, 0.0, dim);
+        }
+        for cutout in &spotlight_targets {
             painter.rect_stroke(
-                target,
+                *cutout,
                 7.0,
-                Stroke::new(2.5, ACCENT),
+                Stroke::new(3.5, ACCENT),
                 egui::StrokeKind::Outside,
             );
-        } else {
-            painter.rect_filled(screen, 0.0, dim);
+            painter.rect_stroke(
+                cutout.shrink(3.0),
+                5.0,
+                Stroke::new(1.5, Color32::from_rgb(120, 255, 200)),
+                egui::StrokeKind::Inside,
+            );
         }
 
         let width = (screen.width() - 28.0).clamp(300.0, 560.0);
@@ -294,11 +319,11 @@ impl PainterApp {
                                             .corner_radius(4.0)
                                             .show(ui, |ui| {
                                                 ui.horizontal_wrapped(|ui| {
-                                                    ui.label(egui::RichText::new("CAMADA DESTACADA").strong().size(10.5).color(Color32::from_rgb(140, 255, 205)));
+                                                    ui.label(egui::RichText::new("PINTURA SERÁ APLICADA EM:").strong().size(10.5).color(Color32::from_rgb(150, 255, 210)));
                                                     if let Some(name) = self.tutorial_layer_name.as_deref() {
-                                                        ui.label(egui::RichText::new(name).strong().size(11.5).color(Color32::WHITE));
+                                                        ui.label(egui::RichText::new(name).strong().size(15.0).color(Color32::WHITE));
                                                     } else {
-                                                        ui.label(egui::RichText::new("Selecione uma camada Paint").strong().color(Color32::WHITE));
+                                                        ui.label(egui::RichText::new("NENHUMA CAMADA PAINT ENCONTRADA").strong().size(12.0).color(Color32::from_rgb(255, 220, 130)));
                                                     }
                                                 });
                                             });
@@ -359,9 +384,11 @@ mod tests {
     #[test]
     fn tutorial_has_all_required_painting_topics() {
         assert_eq!(STEPS.len(), 7);
+        assert_eq!(TUTORIAL_VERSION, 10);
         assert!(STEPS[1].text.contains("Texture set"));
-        assert!(STEPS[1].text.contains("contornada em dourado"));
-        assert!(STEPS[1].text.contains("camada Paint"));
+        assert!(STEPS[1].text.contains("faixa destacada"));
+        assert!(STEPS[1].text.contains("camada Paint selecionada"));
+        assert!(STEPS[1].text.contains("próximo traço"));
         assert!(STEPS[2].text.contains("cor ativa"));
         assert!(BASTION_PORTRAIT.starts_with(b"\x89PNG\r\n\x1a\n"));
         assert!(STEPS[5].text.contains("0%"));

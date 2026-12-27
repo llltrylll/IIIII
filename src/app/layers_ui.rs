@@ -3,6 +3,14 @@ use super::*;
 
 impl PainterApp {
     pub(super) fn layers_panel(&mut self, ui: &mut egui::Ui) {
+        // Refresh the live tutorial targets every frame. Otherwise a stale
+        // rectangle from the previous selection/pane can make the overlay
+        // highlight the wrong row or dim the selected layer.
+        if self.first_run_tutorial_open && self.first_run_tutorial_step == 1 {
+            self.tutorial_texture_set_target = None;
+            self.tutorial_layer_target = None;
+            self.tutorial_layer_name = None;
+        }
         // Which texture set the stack below belongs to.
         if self.mesh.sets.len() > 1 {
             let mut pick = None;
@@ -144,12 +152,18 @@ impl PainterApp {
             && selected
             && self.target == StrokeTarget::Content
         {
-            painter.rect_filled(rect.shrink(1.0), 5.0, Color32::from_rgba_unmultiplied(255, 196, 76, 18));
+            painter.rect_filled(rect.shrink(1.0), 5.0, Color32::from_rgba_unmultiplied(255, 196, 76, 72));
             painter.rect_stroke(
-                rect.expand(2.0),
+                rect.expand(3.0),
                 6.0,
-                Stroke::new(3.0, Color32::from_rgb(255, 224, 118)),
+                Stroke::new(4.0, Color32::from_rgb(255, 230, 120)),
                 egui::StrokeKind::Outside,
+            );
+            painter.rect_stroke(
+                rect.shrink(2.0),
+                4.0,
+                Stroke::new(1.5, Color32::from_rgb(115, 255, 196)),
+                egui::StrokeKind::Inside,
             );
         }
 
