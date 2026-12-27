@@ -23,3 +23,13 @@ Branch: `gpt/fix-bake-tutorial-responsive-20261225`
 - The bake cache key includes bake source code, so a new build re-bakes instead of reusing old maps.
 - Some flat grey patches on the test model come from zero-area UV faces in the model itself (fix in Blender's UV Editing).
 - Bake speed on the owner's machine was not investigated.
+
+## Follow-up: "bake is slow and stutters, the best version was smooth"
+
+Owner-confirmed: the AO artifacts are gone. New complaint: speed and stutter.
+
+- The two diagnostics they compared are not like for like. New build: `from_cache=false` (fresh bake, 15.9 s for the active set, frame callbacks about 13 fps). Earlier build: `from_cache=true` ("Loaded 13 cached mesh maps"), so it did not bake; the 13.2 s it reports is the time of its original bake.
+- The cache key includes the baker source, so every build that changes it re-bakes each model once.
+- A/B of the draw-order change on a private test model (software GPU): no difference on sets without stacked UVs; +4% and +9% on the two heavily stacked sets (visible faces trace longer rays than buried ones); about +3% over all five sets, plus under 0.5 s of prep.
+- OpenGL scheduling is unchanged since the earlier build (`GL_MAX_TILES_PER_PUMP = 2`; one tile was tried and reverted in `0f5a7ee`).
+- Next: have the owner load the same model a second time in the new build. It should say "Loaded ... cached mesh maps" and be smooth. If it bakes again, the cache is the bug. If only fresh bakes stutter, that is the existing OpenGL pacing and needs its own task, measured on the owner's GPU.
