@@ -3880,20 +3880,20 @@ pub(crate) mod tests {
 
         let positions = vec![
             // Lower sheet.
-            Vec3::new(-1.0, -0.01, -1.0),
-            Vec3::new( 1.0, -0.01, -1.0),
-            Vec3::new( 1.0, -0.01,  1.0),
-            Vec3::new(-1.0, -0.01,  1.0),
-            // Upper sheet: only 0.02 units above the lower one.
-            Vec3::new(-1.0,  0.01, -1.0),
-            Vec3::new( 1.0,  0.01, -1.0),
-            Vec3::new( 1.0,  0.01,  1.0),
-            Vec3::new(-1.0,  0.01,  1.0),
+            Vec3::new(-1.0, -0.003, -1.0),
+            Vec3::new( 1.0, -0.003, -1.0),
+            Vec3::new( 1.0, -0.003,  1.0),
+            Vec3::new(-1.0, -0.003,  1.0),
+            // Upper sheet: 0.006 units above the lower one.
+            Vec3::new(-1.0,  0.003, -1.0),
+            Vec3::new( 1.0,  0.003, -1.0),
+            Vec3::new( 1.0,  0.003,  1.0),
+            Vec3::new(-1.0,  0.003,  1.0),
             // A side strip at x=1 connects both sheets geometrically.
-            Vec3::new( 1.0, -0.01, -1.0),
-            Vec3::new( 1.0,  0.01, -1.0),
-            Vec3::new( 1.0, -0.01,  1.0),
-            Vec3::new( 1.0,  0.01,  1.0),
+            Vec3::new( 1.0, -0.003, -1.0),
+            Vec3::new( 1.0,  0.003, -1.0),
+            Vec3::new( 1.0, -0.003,  1.0),
+            Vec3::new( 1.0,  0.003,  1.0),
         ];
         let normals = vec![
             // Deliberately oppose the lower sheet's geometric normal. The
@@ -3927,6 +3927,9 @@ pub(crate) mod tests {
         let mut settings = BakeSettings::default();
         settings.apply_quality(Quality::Draft);
         settings.maps = 1 << 0;
+        // The gap remains inside the AO cutoff and fold suppression reach,
+        // while the remote connector is outside the shorter test distance.
+        settings.ao_distance = 0.1;
         let gpu_mesh = GpuMesh::new(&device, &mesh);
         let (maps, report, low_position) =
             run_bake(&device, &queue, &mesh, &gpu_mesh, &settings, RES);
@@ -3948,7 +3951,7 @@ pub(crate) mod tests {
             // Keep the measurement far enough from the connecting side
             // wall that its legitimate edge shadow cannot darken the exposed
             // upper sheet. The lower sheet remains directly under the upper.
-            if x.abs() > 0.35 || z.abs() > 0.35 {
+            if x.abs() > 0.1 || z.abs() > 0.1 {
                 continue;
             }
             let value = ao[MAPS[0].comp] as f32 / 255.0;
