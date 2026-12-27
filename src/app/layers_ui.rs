@@ -111,18 +111,19 @@ impl PainterApp {
         };
         let layer = &self.engine.layers[idx];
         let (id, visible, name) = (layer.id, layer.visible, layer.name.clone());
+        let is_paint_layer = matches!(&layer.content, Content::Paint(_));
         if self.first_run_tutorial_open
             && self.first_run_tutorial_step == 1
             && idx == self.selected
-            && self.target == StrokeTarget::Content
+            && is_paint_layer
         {
-            // Keep the highlighted rectangle tied to the selected content row,
-            // and bring that exact row into view when the stack is scrolled.
-            ui.scroll_to_rect(rect, Some(egui::Align::Center));
-            if rect.intersects(ui.clip_rect()) {
-                self.tutorial_layer_target = Some(rect);
-                self.tutorial_layer_name = Some(name.clone());
+            // The selected Paint layer is the exact content destination. Avoid
+            // issuing a scroll request every frame once the row is visible.
+            if !ui.clip_rect().contains_rect(rect) {
+                ui.scroll_to_rect(rect, Some(egui::Align::Center));
             }
+            self.tutorial_layer_target = Some(rect);
+            self.tutorial_layer_name = Some(name.clone());
         }
         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListItem, true, idx == self.selected, &name));
         let folder_open = match layer.content {
@@ -150,19 +151,19 @@ impl PainterApp {
         if self.first_run_tutorial_open
             && self.first_run_tutorial_step == 1
             && selected
-            && self.target == StrokeTarget::Content
+            && is_paint_layer
         {
-            painter.rect_filled(rect.shrink(1.0), 5.0, Color32::from_rgba_unmultiplied(255, 196, 76, 72));
+            painter.rect_filled(rect.shrink(1.0), 5.0, Color32::from_rgba_unmultiplied(255, 196, 76, 132));
             painter.rect_stroke(
-                rect.expand(3.0),
+                rect.expand(4.0),
                 6.0,
-                Stroke::new(4.0, Color32::from_rgb(255, 230, 120)),
+                Stroke::new(5.0, Color32::from_rgb(255, 232, 115)),
                 egui::StrokeKind::Outside,
             );
             painter.rect_stroke(
                 rect.shrink(2.0),
                 4.0,
-                Stroke::new(1.5, Color32::from_rgb(115, 255, 196)),
+                Stroke::new(2.5, Color32::from_rgb(95, 255, 184)),
                 egui::StrokeKind::Inside,
             );
         }
