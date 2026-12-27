@@ -92,6 +92,7 @@ struct BakeTriangle {
 @group(0) @binding(37) var cust_t: texture_2d<f32>;
 // Original per-corner vertex colors, present only for Vertex Colors ID mode.
 @group(0) @binding(39) var<storage, read> tri_vcolor: array<vec4<f32>>;
+@group(0) @binding(40) var<storage, read> fold_neighbors: array<vec4<u32>>;
 
 fn tri_position(ti: u32, corner: u32) -> vec3<f32> {
     let vi = bake_triangles[ti].indices[corner];
@@ -99,34 +100,12 @@ fn tri_position(ti: u32, corner: u32) -> vec3<f32> {
     return vec3<f32>(p[0], p[1], p[2]);
 }
 
-// Match the same positional welding used by the CPU connected-component
-// builder. Imported hard/UV seams may duplicate vertex indices while keeping
-// the exact same geometric edge.
-fn same_welded_position(a: vec3<f32>, b: vec3<f32>) -> bool {
-    return all(round(a * 1e4) == round(b * 1e4));
-}
-
+// Edge neighbors are precomputed on the CPU and indexed in BVH order.
+// This keeps fold suppression to three integer comparisons per hit, instead
+// of reloading six triangle vertices and doing positional float comparisons.
 fn shares_fold_edge(candidate: u32) -> bool {
-    if (fold_triangle == 0xffffffffu) {
-        return false;
-    }
-    let s0 = tri_position(fold_triangle, 0u);
-    let s1 = tri_position(fold_triangle, 1u);
-    let s2 = tri_position(fold_triangle, 2u);
-    let c0 = tri_position(candidate, 0u);
-    let c1 = tri_position(candidate, 1u);
-    let c2 = tri_position(candidate, 2u);
-    var shared_vertices = 0u;
-    if (same_welded_position(s0, c0) || same_welded_position(s0, c1) || same_welded_position(s0, c2)) {
-        shared_vertices += 1u;
-    }
-    if (same_welded_position(s1, c0) || same_welded_position(s1, c1) || same_welded_position(s1, c2)) {
-        shared_vertices += 1u;
-    }
-    if (same_welded_position(s2, c0) || same_welded_position(s2, c1) || same_welded_position(s2, c2)) {
-        shared_vertices += 1u;
-    }
-    return shared_vertices >= 2u;
+    let neighbors = fold_neighbors[fold_triangle];
+    return candidate == neighbors.x || candidate == neighbors.y || candidate == neighbors.z;
 }
 fn tri_normal(ti: u32, corner: u32) -> vec3<f32> {
     let vi = bake_triangles[ti].indices[corner];
