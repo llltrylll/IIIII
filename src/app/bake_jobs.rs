@@ -524,6 +524,11 @@ impl PainterApp {
             return;
         };
         self.sets.baking = set;
+        let (uv_degenerate, uv_total) = degenerate_uv_triangles(&self.mesh, set);
+        let uv_set_name = self.mesh.sets.get(set).map_or_else(
+            || "active Texture Set".to_owned(),
+            |texture_set| texture_set.name.clone(),
+        );
 
         // This snapshot is retained by the BakeJob and reused for every later
         // Texture Set in the batch. Cache key, CPU preparation and GPU uniforms
@@ -579,6 +584,12 @@ impl PainterApp {
         } else {
             "Preparing bake…".into()
         };
+        if uv_degenerate > 0 {
+            self.status = format!(
+                "{} UV warning: {uv_degenerate}/{uv_total} triangles in {uv_set_name} have zero-area UVs and cannot receive baked texels.",
+                self.status,
+            );
+        }
     }
 
     /// Installs one completed result and updates the persisted source metadata

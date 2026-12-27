@@ -201,7 +201,7 @@ impl PainterApp {
     }
     pub(super) fn swap_colors(&mut self) { let current=self.active_color(); self.set_active_color(self.color2); self.color2=current; }
     pub(super) fn color_slots(&mut self,ui:&mut egui::Ui) {
-        ui.horizontal(|ui| {
+        let slots = ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x=3.0;
             let mut active=self.active_color();
             if color_button(ui,&mut active,Some("Active layer / brush color")){self.set_active_color(active);}
@@ -209,6 +209,7 @@ impl PainterApp {
             if swap_button(ui).on_hover_text("Swap the active color and the second color (S)").clicked(){self.swap_colors();}
             color_button(ui,&mut self.color2,Some("Second color"));
         });
+        self.tutorial_color_target = Some(slots.response.rect);
     }
     pub(super) fn color_hud(&mut self,ui:&mut egui::Ui) {
         let fill_target=self.target==StrokeTarget::Content && self.engine.layers.get(self.selected).is_some_and(|layer|matches!(&layer.content,Content::Fill(_)));

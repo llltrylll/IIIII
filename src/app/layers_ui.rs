@@ -6,10 +6,11 @@ impl PainterApp {
         // Which texture set the stack below belongs to.
         if self.mesh.sets.len() > 1 {
             let mut pick = None;
+            let mut selector_rect = None;
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("Texture set").color(theme::TEXT_DIM));
                 let current = self.mesh.sets[self.sets.active].name.clone();
-                egui::ComboBox::from_id_salt("texture set")
+                let selector = egui::ComboBox::from_id_salt("texture set")
                     .selected_text(current)
                     .width(ui.available_width())
                     .show_ui(ui, |ui| {
@@ -23,10 +24,11 @@ impl PainterApp {
                                 pick = Some(k);
                             }
                         }
-                    })
-                    .response
-                    .on_hover_text("Each material of the mesh has its own layers, size and mesh maps");
+                    });
+                selector_rect = Some(selector.response.rect);
+                selector.response.on_hover_text("Each material of the mesh has its own layers, size and mesh maps");
             });
+            self.tutorial_texture_set_target = selector_rect;
             if let Some(k) = pick {
                 self.pick_set(k, ui.ctx());
             }
@@ -83,6 +85,9 @@ impl PainterApp {
     pub(super) fn layer_row(&mut self, ui: &mut egui::Ui, idx: usize) {
         let h = 46.0;
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click_and_drag());
+        if idx == self.selected && self.target == StrokeTarget::Content {
+            self.tutorial_layer_target = Some(rect);
+        }
         let indent = self.engine.depth(idx) as f32 * 16.0;
         // A smart-material folder also signals disabled maps in any of its
         // descendants, so the warning is visible on the collapsed parent row.

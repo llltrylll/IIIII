@@ -188,10 +188,10 @@ impl Docks {
     }
 
     /// Brings a pane's tab to the front.
-    #[cfg(test)]
     pub fn show_pane(&mut self, ws: Workspace, pane: Pane) {
         let tree = &mut self.trees[index(ws)];
         tree.make_active(|_, tile| matches!(tile, Tile::Pane(p) if *p == pane));
+        self.dirty = true;
     }
 
     pub fn reset(&mut self, ws: Workspace) {

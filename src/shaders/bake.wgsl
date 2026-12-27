@@ -369,16 +369,27 @@ fn hit_point(h: Hit) -> vec3<f32> {
     return tri_position(h.tri, 0u) * w0 + tri_position(h.tri, 1u) * h.b1 + tri_position(h.tri, 2u) * h.b2;
 }
 
+// A zero or cancelling normal sum must never propagate NaNs into the AO
+// ray basis. Prefer the supplied geometric/center fallback, then world up.
+fn safe_normalize(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
+    let len2 = dot(v, v);
+    if (len2 > 1e-12) {
+        return v * inverseSqrt(len2);
+    }
+    let fallback_len2 = dot(fallback, fallback);
+    if (fallback_len2 > 1e-12) {
+        return fallback * inverseSqrt(fallback_len2);
+    }
+    return vec3<f32>(0.0, 1.0, 0.0);
+}
+
 // Interpolated shading normal at a hit along ray direction `dir`. Zero or
 // cancelling vertex normals (broken imports) fall back to the face normal
 // facing the ray, instead of writing NaN into every map.
 fn hit_normal(h: Hit, dir: vec3<f32>) -> vec3<f32> {
     let w0 = 1.0 - h.b1 - h.b2;
     let n = tri_normal(h.tri, 0u) * w0 + tri_normal(h.tri, 1u) * h.b1 + tri_normal(h.tri, 2u) * h.b2;
-    if (dot(n, n) < 1e-12) {
-        return hit_geo_normal(h.tri, -dir);
-    }
-    return normalize(n);
+    return safe_normalize(n, hit_geo_normal(h.tri, -dir));
 }
 
 // Face normal of the hit triangle, flipped to the side of `toward`.
@@ -443,7 +454,7 @@ fn above(d: vec3<f32>, g: vec3<f32>) -> vec3<f32> {
         // the face and can create self-hits. Remove its normal component and
         // rebuild it with a small positive clearance instead.
         let tangent = d - g * k;
-        return normalize(tangent + g * 1e-3);
+        return safe_normalize(tangent + g * 1e-3, g);
     }
     return d;
 }
@@ -461,14 +472,14 @@ fn cosine_dir(n: vec3<f32>, r: vec2<f32>) -> vec3<f32> {
     let rad = sqrt(r.x);
     let phi = 6.2831853 * r.y;
     let l = vec3<f32>(rad * cos(phi), rad * sin(phi), sqrt(max(1.0 - r.x, 0.0)));
-    return normalize(onb(n) * l);
+    return safe_normalize(onb(n) * l, n);
 }
 
 fn cone_dir(axis: vec3<f32>, cos_max: f32, r: vec2<f32>) -> vec3<f32> {
     let ct = 1.0 - r.x * (1.0 - cos_max);
     let st = sqrt(max(1.0 - ct * ct, 0.0));
     let phi = 6.2831853 * r.y;
-    return normalize(onb(axis) * vec3<f32>(st * cos(phi), st * sin(phi), ct));
+    return safe_normalize(onb(axis) * vec3<f32>(st * cos(phi), st * sin(phi), ct), axis);
 }
 
 fn res() -> i32 {
@@ -786,9 +797,9 @@ fn cs_surface(@builtin(global_invocation_id) gid: vec3<u32>) {
     var height = 0.0;
     var missed = 0.0;
     if (hits > 0.0) {
-        nh = normalize(nsum);
+        nh = safe_normalize(nsum, center_n);
         if (!low_only) {
-            ts = normalize(tsum);
+            ts = safe_normalize(tsum, vec3<f32>(0.0, 0.0, 1.0));
             height = hsum / hits;
         }
     } else if (inside) {
@@ -854,9 +865,9 @@ fn cs_occlusion(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let p = sp.xyz;
-    let n = normalize(textureLoad(surf_nrm, c, 0).xyz);
-    let g = textureLoad(surf_geo, c, 0).xyz;
-    let gs = normalize(g + n);
+    let n = safe_normalize(textureLoad(surf_nrm, c, 0).xyz, vec3<f32>(0.0, 1.0, 0.0));
+    let g = safe_normalize(textureLoad(surf_geo, c, 0).xyz, n);
+    let gs = safe_normalize(g + n, g);
     let lp = textureLoad(low_pos, c, 0).xyz;
     let texel = texel_size(c, lp);
     // Jitter origins across the texel footprint within the surface's own
@@ -931,7 +942,7 @@ fn cs_occlusion(@builtin(global_invocation_id) gid: vec3<u32>) {
         ao = 0.0;
         cavity = 0.0;
     }
-    let bent_n = select(n, normalize(bent), dot(bent, bent) > 1e-8);
+    let bent_n = safe_normalize(bent, n);
 
     // Thickness: how far rays travel through the inside of the mesh.
     let th_n = u32(u.b.w);
@@ -1161,7 +1172,7 @@ fn cs_occ_smooth(@builtin(global_invocation_id) gid: vec3<u32>) {
             bent += (textureLoad(bent_t, q, 0).xyz * 2.0 - 1.0) * w.x;
         }
     }
-    let bn = select(s.n, normalize(bent), dot(bent, bent) > 1e-8);
+    let bn = safe_normalize(bent, s.n);
     textureStore(occ_w, c, occ / osum);
     textureStore(bent_w, c, vec4<f32>(bn * 0.5 + 0.5, b0.w));
 }
