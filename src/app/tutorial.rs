@@ -12,7 +12,6 @@ const ACCENT: Color32 = Color32::from_rgb(255, 196, 76);
 const ACCENT_SOFT: Color32 = Color32::from_rgb(88, 205, 255);
 const PANEL: Color32 = Color32::from_rgb(24, 31, 42);
 const PANEL_INNER: Color32 = Color32::from_rgb(37, 52, 70);
-const TEXT: Color32 = Color32::from_rgb(242, 245, 249);
 
 struct TutorialStep {
     title: &'static str,
