@@ -3896,7 +3896,11 @@ pub(crate) mod tests {
             Vec3::new( 1.0,  0.01,  1.0),
         ];
         let normals = vec![
-            Vec3::Y, Vec3::Y, Vec3::Y, Vec3::Y,
+            // Deliberately oppose the lower sheet's geometric normal. The
+            // AO ray correction keeps rays above the geometric face, while
+            // fold filtering must not discard the nearby upper sheet merely
+            // because it belongs to the same welded component.
+            -Vec3::Y, -Vec3::Y, -Vec3::Y, -Vec3::Y,
             Vec3::Y, Vec3::Y, Vec3::Y, Vec3::Y,
             Vec3::X, Vec3::X, Vec3::X, Vec3::X,
         ];
