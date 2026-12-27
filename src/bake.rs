@@ -3902,7 +3902,10 @@ pub(crate) mod tests {
             // AO ray correction keeps rays above the geometric face, while
             // fold filtering must not discard the nearby upper sheet merely
             // because it belongs to the same welded component.
-            -Vec3::Y, -Vec3::Y, -Vec3::Y, -Vec3::Y,
+            Vec3::new(0.6, -0.8, 0.0),
+            Vec3::new(0.6, -0.8, 0.0),
+            Vec3::new(0.6, -0.8, 0.0),
+            Vec3::new(0.6, -0.8, 0.0),
             Vec3::Y, Vec3::Y, Vec3::Y, Vec3::Y,
             Vec3::X, Vec3::X, Vec3::X,
         ];
