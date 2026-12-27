@@ -564,6 +564,48 @@ struct BakeTriangle {
     metadata: [u32; 3],
 }
 
+/// Low-poly fold-neighbor slots, indexed in BVH order. UV seams are welded
+/// using the same positional tolerance as the mesh component builder.
+fn fold_neighbors_cancellable(
+    positions: &[Vec3],
+    indices: &[u32],
+    bvh_order: &[u32],
+    cancel: &AtomicBool,
+) -> Result<Vec<[u32; 4]>, String> {
+    check_prepare_cancelled(cancel)?;
+    let weld = weld_positions(positions);
+    let mut bvh_slot = vec![u32::MAX; bvh_order.len()];
+    for (slot, &triangle) in bvh_order.iter().enumerate() {
+        bvh_slot[triangle as usize] = slot as u32;
+    }
+    let mut neighbors = vec![[u32::MAX; 4]; bvh_order.len()];
+    let mut edges: HashMap<(u32, u32), Option<(u32, u8)>> =
+        HashMap::with_capacity(indices.len().saturating_mul(2) / 3);
+    for (triangle, tri) in indices.chunks_exact(3).enumerate() {
+        if triangle.is_multiple_of(8192) { check_prepare_cancelled(cancel)?; }
+        let slot = bvh_slot[triangle];
+        for edge in 0..3 {
+            let a = weld[tri[edge] as usize] as u32;
+            let b = weld[tri[(edge + 1) % 3] as usize] as u32;
+            if a == b { continue; }
+            let key = (a.min(b), a.max(b));
+            if let Some(first) = edges.get_mut(&key) {
+                if let Some((other_triangle, other_edge)) = *first {
+                    let other_slot = bvh_slot[other_triangle as usize];
+                    neighbors[slot as usize][edge] = other_slot;
+                    neighbors[other_slot as usize][other_edge as usize] = slot;
+                    *first = None;
+                }
+                // Ignore further faces on non-manifold edges. The first
+                // reciprocal pair remains a deterministic adjacency.
+            } else {
+                edges.insert(key, Some((triangle as u32, edge as u8)));
+            }
+        }
+    }
+    Ok(neighbors)
+}
+
 /// GPU-ready bake source.
 pub struct PreparedScene {
     /// Baking the low poly alone: the curvature (1/length) from which its
@@ -573,6 +615,8 @@ pub struct PreparedScene {
     nodes: Vec<[f32; 4]>,
     bake_vertices: Vec<BakeVertex>,
     bake_triangles: Vec<BakeTriangle>,
+    /// Three true edge-neighbors per BVH triangle. Empty for high-poly sources.
+    fold_neighbors: Vec<[u32; 4]>,
     /// Per-corner sRGB colors for Vertex Colors mode; empty for flat ID modes.
     tri_vcolor: Vec<[f32; 4]>,
     parts: Vec<[f32; 4]>,
@@ -1675,6 +1719,12 @@ pub fn prepare_cancellable(
     check_prepare_cancelled(cancel)?;
     let (bvh_nodes, bvh_order) = Bvh::build_ordered(&positions, &indices);
     check_prepare_cancelled(cancel)?;
+    let low_only = settings.high_poly.is_none();
+    let fold_neighbors = if low_only {
+        fold_neighbors_cancellable(&positions, &indices, &bvh_order, cancel)?
+    } else {
+        Vec::new()
+    };
 
     // Curvature comes from the source mesh's vertices (see
     // `vertex_curvature`) and rides in the normal's w.
@@ -1722,7 +1772,6 @@ pub fn prepare_cancellable(
     // used; only split-normal hard edges come from the mesh. Mesh bands
     // traced every bent triangle edge of a dense mesh, which showed as
     // staircases and scalloped mask borders.
-    let low_only = settings.high_poly.is_none();
     check_prepare_cancelled(cancel)?;
     let [convex, concave] = feature_edges_cancellable(
         &positions, &indices, &tri_part, settings.hard_edge_angle, None,
@@ -1791,6 +1840,7 @@ pub fn prepare_cancellable(
         nodes,
         bake_vertices,
         bake_triangles,
+        fold_neighbors,
         tri_vcolor,
         parts,
         ids,
@@ -2029,6 +2079,7 @@ struct SceneUploads {
     nodes: wgpu::Buffer,
     bake_vertices: wgpu::Buffer,
     bake_triangles: wgpu::Buffer,
+    fold_neighbors: wgpu::Buffer,
     tri_vcolor: wgpu::Buffer,
     parts: wgpu::Buffer,
     ids: wgpu::Buffer,
@@ -2076,6 +2127,7 @@ impl SceneUploads {
             nodes: GpuBaker::storage(device, "bvh nodes", &scene.nodes),
             bake_vertices: GpuBaker::storage(device, "bake source vertices", &scene.bake_vertices),
             bake_triangles: GpuBaker::storage(device, "bake triangle indices and metadata", &scene.bake_triangles),
+            fold_neighbors: GpuBaker::storage(device, "low-poly fold edge neighbors", &scene.fold_neighbors),
             tri_vcolor: GpuBaker::storage(device, "tri vertex colors", &scene.tri_vcolor),
             parts: GpuBaker::storage(device, "parts", &scene.parts),
             ids: GpuBaker::storage(device, "ids", &scene.ids),
@@ -2094,6 +2146,7 @@ impl SceneUploads {
         let nodes = GpuBaker::storage(device, "bvh nodes", &std::mem::take(&mut scene.nodes));
         let bake_vertices = GpuBaker::storage(device, "bake source vertices", &std::mem::take(&mut scene.bake_vertices));
         let bake_triangles = GpuBaker::storage(device, "bake triangle indices and metadata", &std::mem::take(&mut scene.bake_triangles));
+        let fold_neighbors = GpuBaker::storage(device, "low-poly fold edge neighbors", &std::mem::take(&mut scene.fold_neighbors));
         let tri_vcolor = GpuBaker::storage(device, "tri vertex colors", &std::mem::take(&mut scene.tri_vcolor));
         let parts = GpuBaker::storage(device, "parts", &std::mem::take(&mut scene.parts));
         let ids = GpuBaker::storage(device, "ids", &std::mem::take(&mut scene.ids));
@@ -2107,7 +2160,7 @@ impl SceneUploads {
             (Self::indices_owned(device, "bake low by group", sorted), draws)
         });
         let cage = scene.cage.take().map(|vertices| Self::vertex_owned(device, "cage", vertices));
-        Self { nodes, bake_vertices, bake_triangles, tri_vcolor, parts, ids, seg_nodes, segs, low_corners, low_draws, cage }
+        Self { nodes, bake_vertices, bake_triangles, fold_neighbors, tri_vcolor, parts, ids, seg_nodes, segs, low_corners, low_draws, cage }
     }
 }
 
@@ -2166,6 +2219,7 @@ pub struct BakeRun {
     nodes: wgpu::Buffer,
     bake_vertices: wgpu::Buffer,
     bake_triangles: wgpu::Buffer,
+    fold_neighbors: wgpu::Buffer,
     seg_nodes: wgpu::Buffer,
     segs: wgpu::Buffer,
     /// Ray-traced tiles: x, y and the pass (0 occlusion, 1 custom maps).
@@ -2459,6 +2513,7 @@ impl GpuBaker {
                 (4, Storage(false)),
                 (5, Storage(false)),
                 (6, Storage(false)),
+                (40, Storage(false)),
                 (13, Tex),
                 (14, Tex),
                 (15, StorageTex(F::Rgba8Unorm)),
@@ -2678,7 +2733,7 @@ impl GpuBaker {
         started: Instant,
     ) -> BakeRun {
         let SceneUploads {
-            nodes, bake_vertices, bake_triangles, tri_vcolor, parts, ids, seg_nodes, segs,
+            nodes, bake_vertices, bake_triangles, fold_neighbors, tri_vcolor, parts, ids, seg_nodes, segs,
             low_corners, low_draws, cage: cage_vertices,
         } = uploads;
         let res = res.min(MAX_BAKE_RES);
@@ -2934,6 +2989,7 @@ impl GpuBaker {
             nodes,
             bake_vertices,
             bake_triangles,
+            fold_neighbors,
             seg_nodes,
             segs,
             tiles,
@@ -2999,6 +3055,7 @@ impl GpuBaker {
                         (4, run.nodes.as_entire_binding()),
                         (5, run.bake_vertices.as_entire_binding()),
                         (6, run.bake_triangles.as_entire_binding()),
+                        (40, run.fold_neighbors.as_entire_binding()),
                         (13, v(&run.surf_pos)),
                         (14, v(&run.surf_nrm)),
                         (15, v(&run.occ)),
@@ -3265,6 +3322,34 @@ pub(crate) mod tests {
         assert_eq!(settings.ao_only_cutoff_flag(), 0);
         settings.maps &= !(1 << 2);
         assert_eq!(settings.ao_only_cutoff_flag(), 8);
+    }
+
+    #[test]
+    fn fold_neighbors_follow_bvh_order_and_weld_uv_seams() {
+        let positions = vec![
+            Vec3::new(0.0, 0.0, 0.0), // A
+            Vec3::new(1.0, 0.0, 0.0), // B
+            Vec3::new(0.0, 1.0, 0.0), // C
+            Vec3::new(1.0, 0.0, 0.0), // B duplicated at UV seam
+            Vec3::new(0.0, 0.0, 0.0), // A duplicated at UV seam
+            Vec3::new(1.0, -1.0, 0.0),// D
+            Vec3::new(-1.0, 0.0, 0.0),// E: shares only A with tri 0
+            Vec3::new(-1.0, -1.0, 0.0),// F
+        ];
+        let indices = vec![0, 1, 2, 3, 4, 5, 0, 6, 7];
+        let bvh_order = vec![1, 2, 0];
+        let neighbors = fold_neighbors_cancellable(
+            &positions,
+            &indices,
+            &bvh_order,
+            &AtomicBool::new(false),
+        ).unwrap();
+        // BVH slot 0 is triangle 1; its first edge is shared with triangle 0
+        // (BVH slot 2), despite duplicated vertex indices at the UV seam.
+        assert_eq!(neighbors[0][0], 2);
+        assert_eq!(neighbors[2][0], 0);
+        // Triangle 2 touches triangle 0 at a single vertex only, not an edge.
+        assert!(neighbors[1].iter().all(|&n| n == u32::MAX));
     }
 
     #[test]
