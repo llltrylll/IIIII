@@ -143,6 +143,11 @@ impl PainterApp {
 
         let screen = ctx.content_rect();
         let step = self.first_run_tutorial_step.min(STEPS.len() - 1);
+        if step == 1 {
+            self.tutorial_layer_name = self.engine.layers.get(self.selected)
+                .filter(|layer| matches!(&layer.content, crate::engine::Content::Paint(_)))
+                .map(|layer| layer.name.clone());
+        }
         // Step 2 has two independent targets. Keep separate cutouts so the
         // Texture Set selector and the actual selected Paint row are both
         // visible; a union rectangle leaves a large, misleading dark gap.
@@ -312,15 +317,15 @@ impl PainterApp {
                                     if step == 1 {
                                         ui.add_space(4.0);
                                         egui::Frame::new()
-                                            .fill(Color32::from_rgb(23, 67, 58))
-                                            .stroke(Stroke::new(1.5, Color32::from_rgb(89, 220, 166)))
+                                            .fill(Color32::from_rgb(10, 82, 51))
+                                            .stroke(Stroke::new(2.5, Color32::from_rgb(85, 255, 170)))
                                             .inner_margin(egui::Margin::symmetric(7, 5))
                                             .corner_radius(4.0)
                                             .show(ui, |ui| {
                                                 ui.horizontal_wrapped(|ui| {
-                                                    ui.label(egui::RichText::new("PINTURA SERÁ APLICADA EM:").strong().size(10.5).color(Color32::from_rgb(150, 255, 210)));
+                                                    ui.label(egui::RichText::new("CAMADA QUE RECEBERÁ A PINTURA:").strong().size(11.5).color(Color32::from_rgb(155, 255, 205)));
                                                     if let Some(name) = self.tutorial_layer_name.as_deref() {
-                                                        ui.label(egui::RichText::new(name).strong().size(15.0).color(Color32::WHITE));
+                                                        ui.label(egui::RichText::new(name).strong().size(18.0).color(Color32::WHITE));
                                                     } else {
                                                         ui.label(egui::RichText::new("NENHUMA CAMADA PAINT ENCONTRADA").strong().size(12.0).color(Color32::from_rgb(255, 220, 130)));
                                                     }
@@ -332,7 +337,7 @@ impl PainterApp {
                                         .max_height((height - if step == 1 { 166.0 } else { 142.0 }).max(76.0))
                                         .auto_shrink([false, false])
                                         .show(ui, |ui| {
-                                            ui.label(egui::RichText::new(current.text).size(13.5).color(Color32::WHITE));
+                                            ui.label(egui::RichText::new(current.text).size(14.5).strong().color(Color32::WHITE));
                                         });
                                     ui.add_space(6.0);
                                     egui::Frame::new()
