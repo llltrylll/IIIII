@@ -85,9 +85,6 @@ impl PainterApp {
     pub(super) fn layer_row(&mut self, ui: &mut egui::Ui, idx: usize) {
         let h = 46.0;
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click_and_drag());
-        if idx == self.selected && self.target == StrokeTarget::Content {
-            self.tutorial_layer_target = Some(rect);
-        }
         let indent = self.engine.depth(idx) as f32 * 16.0;
         // A smart-material folder also signals disabled maps in any of its
         // descendants, so the warning is visible on the collapsed parent row.
@@ -106,6 +103,19 @@ impl PainterApp {
         };
         let layer = &self.engine.layers[idx];
         let (id, visible, name) = (layer.id, layer.visible, layer.name.clone());
+        if self.first_run_tutorial_open
+            && self.first_run_tutorial_step == 1
+            && idx == self.selected
+            && self.target == StrokeTarget::Content
+        {
+            // Keep the highlighted rectangle tied to the selected content row,
+            // and bring that exact row into view when the stack is scrolled.
+            ui.scroll_to_rect(rect, Some(egui::Align::Center));
+            if rect.intersects(ui.clip_rect()) {
+                self.tutorial_layer_target = Some(rect);
+                self.tutorial_layer_name = Some(name.clone());
+            }
+        }
         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListItem, true, idx == self.selected, &name));
         let folder_open = match layer.content {
             Content::Folder(f) => Some(f.open),
@@ -128,6 +138,19 @@ impl PainterApp {
         }
         if selected {
             painter.rect_filled(Rect::from_min_size(rect.min + vec2(0.0, 6.0), vec2(3.0, h - 12.0)), 1.5, theme::ACCENT);
+        }
+        if self.first_run_tutorial_open
+            && self.first_run_tutorial_step == 1
+            && selected
+            && self.target == StrokeTarget::Content
+        {
+            painter.rect_filled(rect.shrink(1.0), 5.0, Color32::from_rgba_unmultiplied(255, 196, 76, 18));
+            painter.rect_stroke(
+                rect.expand(2.0),
+                6.0,
+                Stroke::new(3.0, Color32::from_rgb(255, 224, 118)),
+                egui::StrokeKind::Outside,
+            );
         }
 
         // Visibility toggle.
