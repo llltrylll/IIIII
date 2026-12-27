@@ -100,12 +100,33 @@ pub(super) fn degenerate_uv_triangles(mesh: &crate::mesh::Mesh, set: usize) -> (
         let [bx, by] = b.uv;
         let [cx, cy] = c.uv;
         let twice_area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
-        if !twice_area.is_finite() || twice_area.abs() <= 1e-12 {
+        if !twice_area.is_finite() || twice_area.abs() < 1e-10 {
             degenerate += 1;
         }
     }
     (degenerate, total)
 }
+/// Counts exact, usable UV overlaps in one Texture Set using the same key
+/// and tolerance as the diagnostic report.
+pub(super) fn exact_uv_stack_stats(mesh: &crate::mesh::Mesh, set: usize) -> (u32, u32, u32) {
+    let total_triangles = (mesh.indices.len() / 3) as u32;
+    let range = mesh.sets.get(set).map_or(0..total_triangles, |texture_set| texture_set.tris.clone());
+    let mut uv_triangles = Vec::with_capacity(range.end.saturating_sub(range.start) as usize);
+    for triangle in range {
+        let first = triangle as usize * 3;
+        let Some(indices) = mesh.indices.get(first..first + 3) else { continue };
+        let Some(a) = mesh.vertices.get(indices[0] as usize) else { continue };
+        let Some(b) = mesh.vertices.get(indices[1] as usize) else { continue };
+        let Some(c) = mesh.vertices.get(indices[2] as usize) else { continue };
+        uv_triangles.push([
+            glam::Vec2::from_array(a.uv),
+            glam::Vec2::from_array(b.uv),
+            glam::Vec2::from_array(c.uv),
+        ]);
+    }
+    super::exact_valid_uv_stack_stats(&uv_triangles)
+}
+
 
 /// Settings for a categorical ID-only pass. When used as a high-poly follow-up,
 /// the caller supplies the immutable full-bake snapshot so changes made in the
@@ -525,6 +546,7 @@ impl PainterApp {
         };
         self.sets.baking = set;
         let (uv_degenerate, uv_total) = degenerate_uv_triangles(&self.mesh, set);
+        let (uv_stack_groups, uv_stack_faces, uv_stack_max) = exact_uv_stack_stats(&self.mesh, set);
         let uv_set_name = self.mesh.sets.get(set).map_or_else(
             || "active Texture Set".to_owned(),
             |texture_set| texture_set.name.clone(),
@@ -584,10 +606,22 @@ impl PainterApp {
         } else {
             "Preparing bake…".into()
         };
-        if uv_degenerate > 0 {
+        if uv_degenerate > 0 || uv_stack_groups > 0 {
+            let mut warnings = Vec::new();
+            if uv_degenerate > 0 {
+                warnings.push(format!(
+                    "{uv_degenerate}/{uv_total} zero-area UV triangles cannot receive texels"
+                ));
+            }
+            if uv_stack_groups > 0 {
+                warnings.push(format!(
+                    "{uv_stack_faces} triangles in {uv_stack_groups} exact UV stacks share coordinates (max stack {uv_stack_max})"
+                ));
+            }
             self.status = format!(
-                "{} UV warning: {uv_degenerate}/{uv_total} triangles in {uv_set_name} have zero-area UVs and cannot receive baked texels.",
+                "{} UV warning for {uv_set_name}: {}. Different surfaces sharing exact UVs cannot store different bake values; repack or separate these overlaps when distinct results are required.",
                 self.status,
+                warnings.join("; "),
             );
         }
     }

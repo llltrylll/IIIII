@@ -989,11 +989,15 @@ fn buried(o: vec3<f32>, n: vec3<f32>, seed: u32) -> bool {
         let d = cone_dir(n, 0.0, hammersley(i, BURY_RAYS, shift));
         let h = intersect(o, d, 1e6, false);
         if (h.tri != NONE) {
-            // Back-face classification is geometric. Interpolated shading
-            // normals can cross a hemisphere at hard edges or on bent facets.
-            let shading_n = hit_normal(h, d);
-            let face_n = hit_geo_normal(h.tri, shading_n);
-            if (dot(face_n, d) > 0.0) {
+            // Count rays that enter the back of the stored geometric face.
+            // Do not orient this normal toward an interpolated shading normal:
+            // that can reverse the very classification this probe is testing.
+            let v0 = tri_position(h.tri, 0u);
+            let face = cross(
+                tri_position(h.tri, 1u) - v0,
+                tri_position(h.tri, 2u) - v0,
+            );
+            if (dot(face, face) > 1e-30 && dot(face, d) > 0.0) {
                 back += 1u;
             }
         }

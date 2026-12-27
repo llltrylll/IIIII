@@ -685,6 +685,37 @@ fn exact_uv_triangle_key(uv: [Vec2; 3]) -> Option<([i64; 6], bool)> {
     ))
 }
 
+/// Counts exact, non-degenerate UV triangle stacks. Faces are considered
+/// identical regardless of winding, matching the technical diagnostic.
+fn exact_valid_uv_stack_stats(uv_triangles: &[[Vec2; 3]]) -> (u32, u32, u32) {
+    let mut keys: Vec<[i64; 6]> = uv_triangles
+        .iter()
+        .filter_map(|uv| {
+            exact_uv_triangle_key(*uv)
+                .and_then(|(key, degenerate)| (!degenerate).then_some(key))
+        })
+        .collect();
+    keys.sort_unstable();
+    let mut groups = 0u32;
+    let mut faces = 0u32;
+    let mut maximum = 0u32;
+    let mut start = 0usize;
+    while start < keys.len() {
+        let mut end = start + 1;
+        while end < keys.len() && keys[end] == keys[start] {
+            end += 1;
+        }
+        let count = end - start;
+        if count > 1 {
+            groups = groups.saturating_add(1);
+            faces = faces.saturating_add(u32::try_from(count).unwrap_or(u32::MAX));
+            maximum = maximum.max(u32::try_from(count).unwrap_or(u32::MAX));
+        }
+        start = end;
+    }
+    (groups, faces, maximum)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ExactUvDuplicateRecord {
     key: [i64; 6],
@@ -830,6 +861,23 @@ mod uv_diagnostic_tests {
             (3, 9, 5),
         );
         assert_eq!(duplicate_uv_group_summary([1, 1, 0].into_iter()), (0, 0, 0));
+    }
+
+    #[test]
+    fn exact_valid_uv_stack_stats_ignore_degenerate_and_winding() {
+        let a = Vec2::new(0.0, 0.0);
+        let b = Vec2::new(1.0, 0.0);
+        let c = Vec2::new(0.0, 1.0);
+        let d = Vec2::new(2.0, 0.0);
+        let e = Vec2::new(2.0, 1.0);
+        let stacks = [
+            [a, b, c],
+            [c, b, a], // Same face with reversed winding.
+            [d, b, e],
+            [d, e, b],
+            [a, b, Vec2::new(0.5, 0.0)], // Degenerate: never count as a usable stack.
+        ];
+        assert_eq!(exact_valid_uv_stack_stats(&stacks), (2, 4, 2));
     }
 
     #[test]
