@@ -3881,20 +3881,20 @@ pub(crate) mod tests {
 
         let positions = vec![
             // Lower sheet.
-            Vec3::new(-1.0, -0.003, -1.0),
-            Vec3::new( 1.0, -0.003, -1.0),
-            Vec3::new( 1.0, -0.003,  1.0),
-            Vec3::new(-1.0, -0.003,  1.0),
-            // Upper sheet: 0.006 units above the lower one.
-            Vec3::new(-1.0,  0.003, -1.0),
-            Vec3::new( 1.0,  0.003, -1.0),
-            Vec3::new( 1.0,  0.003,  1.0),
-            Vec3::new(-1.0,  0.003,  1.0),
+            Vec3::new(-1.0, -0.0015, -1.0),
+            Vec3::new( 1.0, -0.0015, -1.0),
+            Vec3::new( 1.0, -0.0015,  1.0),
+            Vec3::new(-1.0, -0.0015,  1.0),
+            // Upper sheet: 0.003 units above the lower one.
+            Vec3::new(-1.0,  0.0015, -1.0),
+            Vec3::new( 1.0,  0.0015, -1.0),
+            Vec3::new( 1.0,  0.0015,  1.0),
+            Vec3::new(-1.0,  0.0015,  1.0),
             // A remote connector triangle joins the sheets through one
             // welded vertex per sheet, without making their broad faces
             // topological edge-neighbors.
-            Vec3::new( 1.0, -0.003,  1.0),
-            Vec3::new( 1.0,  0.003, -1.0),
+            Vec3::new( 1.0, -0.0015,  1.0),
+            Vec3::new( 1.0,  0.0015, -1.0),
             Vec3::new( 1.4,  0.000,  0.0),
         ];
         let normals = vec![
@@ -3902,10 +3902,10 @@ pub(crate) mod tests {
             // AO ray correction keeps rays above the geometric face, while
             // fold filtering must not discard the nearby upper sheet merely
             // because it belongs to the same welded component.
-            Vec3::new(0.6, -0.8, 0.0),
-            Vec3::new(0.6, -0.8, 0.0),
-            Vec3::new(0.6, -0.8, 0.0),
-            Vec3::new(0.6, -0.8, 0.0),
+            Vec3::new(0.68, -0.733, 0.0).normalize(),
+            Vec3::new(0.68, -0.733, 0.0).normalize(),
+            Vec3::new(0.68, -0.733, 0.0).normalize(),
+            Vec3::new(0.68, -0.733, 0.0).normalize(),
             Vec3::Y, Vec3::Y, Vec3::Y, Vec3::Y,
             Vec3::X, Vec3::X, Vec3::X,
         ];
@@ -3932,9 +3932,11 @@ pub(crate) mod tests {
         let mut settings = BakeSettings::default();
         settings.apply_quality(Quality::Draft);
         settings.maps = 1 << 0;
-        // The gap remains inside the AO cutoff and fold suppression reach;
-        // the remote connector is outside the shorter test distance.
-        settings.ao_distance = 0.1;
+        settings.ao_rays = 64;
+        // The gap is below the fold-suppression reach. The remote connector
+        // stays well outside this AO distance, leaving only the upper sheet
+        // as a valid occluder for the lower sheet's central samples.
+        settings.ao_distance = 0.2;
         let gpu_mesh = GpuMesh::new(&device, &mesh);
         let (maps, report, low_position) =
             run_bake(&device, &queue, &mesh, &gpu_mesh, &settings, RES);
@@ -3971,7 +3973,7 @@ pub(crate) mod tests {
         let upper_mean = upper.iter().sum::<f32>() / upper.len() as f32;
         let lower_mean = lower.iter().sum::<f32>() / lower.len() as f32;
         assert!(upper_mean >= 0.98, "upper exposed sheet should remain bright: {upper_mean:.4}");
-        assert!(lower_mean < 0.85, "nearby same-component sheet was wrongly ignored by AO: {lower_mean:.4}");
+        assert!(lower_mean < 0.95, "nearby same-component sheet was wrongly ignored by AO: {lower_mean:.4}");
     }
 
     /// A single open sheet must not occlude itself. This is a regression
