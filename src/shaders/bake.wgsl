@@ -116,17 +116,17 @@ fn shares_fold_edge(candidate: u32) -> bool {
     let c0 = tri_position(candidate, 0u);
     let c1 = tri_position(candidate, 1u);
     let c2 = tri_position(candidate, 2u);
-    var shared = 0u;
+    var shared_vertices = 0u;
     if (same_welded_position(s0, c0) || same_welded_position(s0, c1) || same_welded_position(s0, c2)) {
-        shared += 1u;
+        shared_vertices += 1u;
     }
     if (same_welded_position(s1, c0) || same_welded_position(s1, c1) || same_welded_position(s1, c2)) {
-        shared += 1u;
+        shared_vertices += 1u;
     }
     if (same_welded_position(s2, c0) || same_welded_position(s2, c1) || same_welded_position(s2, c2)) {
-        shared += 1u;
+        shared_vertices += 1u;
     }
-    return shared >= 2u;
+    return shared_vertices >= 2u;
 }
 fn tri_normal(ti: u32, corner: u32) -> vec3<f32> {
     let vi = bake_triangles[ti].indices[corner];
