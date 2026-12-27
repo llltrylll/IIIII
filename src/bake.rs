@@ -3941,7 +3941,10 @@ pub(crate) mod tests {
             let x = f32::from_le_bytes(position[0..4].try_into().unwrap());
             let y = f32::from_le_bytes(position[4..8].try_into().unwrap());
             let z = f32::from_le_bytes(position[8..12].try_into().unwrap());
-            if x.abs() > 0.7 || z.abs() > 0.7 {
+            // Keep the measurement far enough from the connecting side
+            // wall that its legitimate edge shadow cannot darken the exposed
+            // upper sheet. The lower sheet remains directly under the upper.
+            if x.abs() > 0.35 || z.abs() > 0.35 {
                 continue;
             }
             let value = ao[MAPS[0].comp] as f32 / 255.0;
