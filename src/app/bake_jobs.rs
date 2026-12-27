@@ -217,6 +217,12 @@ fn queue_deferred_id_rebake(
     true
 }
 
+/// Explicit AO shadow recalculation must run the baker again, not silently
+/// restore an older AO-only result from the disk cache. Regular bakes may reuse it.
+fn should_load_bake_cache(force_ao_rebake: bool) -> bool {
+    !force_ao_rebake
+}
+
 impl PainterApp {
     /// Keep the full-bake source valid for the selected projection.
     /// Vertex Colors is applied later as a per-set ID-only override.
@@ -563,6 +569,9 @@ impl PainterApp {
         }
         let worker_settings = settings.clone();
         let id_only = self.bake_id_only;
+        // "Recalculate shadows" is an explicit request for a new AO result.
+        // Do not let an identical cache key turn it into a no-op cache restore.
+        let force_ao_rebake = self.bake_ao_only;
         let mesh = if self.bake_ao_only {
             Arc::new(visible_shadow_bake_mesh(&self.mesh, &self.sets.hidden, &self.hidden_objects))
         } else {
@@ -580,7 +589,8 @@ impl PainterApp {
                 }
                 Ok(()) => {
                     let key = bake_cache::key(&mesh, &worker_settings, res, set);
-                    match bake_cache::load(&key) {
+                    let cached = should_load_bake_cache(force_ao_rebake).then(|| bake_cache::load(&key)).flatten();
+                    match cached {
                         Some(entry) if !worker_cancel.load(std::sync::atomic::Ordering::Relaxed) => Ok(Prepared::Cached(entry)),
                         Some(_) => Err("Bake preparation cancelled".into()),
                         None => bake::prepare_cancellable(&mesh, &worker_settings, set, &worker_cancel)
@@ -895,10 +905,17 @@ impl PainterApp {
 mod project_bake_source_plan_tests {
     use super::{
         id_only_settings, next_full_bake_id_source, project_bake_source_plan, queue_deferred_id_rebake,
-        set_id_source_preferences, vertex_color_rebake_targets, vertex_id_rebake_already_scheduled,
+        set_id_source_preferences, should_load_bake_cache, vertex_color_rebake_targets,
+        vertex_id_rebake_already_scheduled,
     };
     use crate::bake::IdSource;
     use std::collections::VecDeque;
+
+    #[test]
+    fn explicit_ao_shadow_recalculation_bypasses_disk_cache() {
+        assert!(!should_load_bake_cache(true), "a shadow recalculation must execute a fresh AO bake");
+        assert!(should_load_bake_cache(false), "ordinary bakes may reuse an identical cached result");
+    }
 
     #[test]
     fn explicit_id_source_selection_updates_all_texture_set_preferences_once() {
