@@ -212,10 +212,13 @@ pub enum Quality {
     Standard,
     High,
     Ultra,
+    /// Experimental brute-force bake: every output texel gets its own ray set.
+    /// No spatial ray sharing or AO upsample is used.
+    Cannon,
 }
 
 impl Quality {
-    pub const ALL: [Quality; 5] = [Quality::Fast, Quality::Draft, Quality::Standard, Quality::High, Quality::Ultra];
+    pub const ALL: [Quality; 6] = [Quality::Fast, Quality::Draft, Quality::Standard, Quality::High, Quality::Ultra, Quality::Cannon];
     pub fn name(self) -> &'static str {
         match self {
             Quality::Fast => "Fast (reduced rays)",
@@ -223,6 +226,7 @@ impl Quality {
             Quality::Standard => "Standard",
             Quality::High => "High",
             Quality::Ultra => "Ultra (final)",
+            Quality::Cannon => "Cannon (full-density rays · experimental)",
         }
     }
 }
@@ -500,6 +504,10 @@ impl BakeSettings {
             Quality::Standard => (2, 64, 32, 32),
             Quality::High => (3, 160, 64, 64),
             Quality::Ultra => (8, 384, 128, 128),
+            // Each texel is traced independently: 128 AO + 64 Thickness + 64 Sky.
+            // This is intentionally expensive and exists to test spatial detail,
+            // not to serve as the default production preset.
+            Quality::Cannon => (2, 128, 64, 64),
         };
         self.aa = aa;
         self.ao_rays = ao;
@@ -516,7 +524,11 @@ impl BakeSettings {
     /// Fast mode deliberately uses a wider spatial stride and reconstructs
     /// interior samples with surface-aware interpolation.
     pub fn final_bake_spatial_factor(&self) -> u32 {
-        if self.quality == Quality::Fast { 4 } else { SPATIAL_RAY_SHARE_FACTOR }
+        match self.quality {
+            Quality::Fast => 4,
+            Quality::Cannon => 1,
+            _ => SPATIAL_RAY_SHARE_FACTOR,
+        }
     }
 
     fn buried_probe_rays(&self) -> u32 {
@@ -3704,6 +3716,23 @@ pub(crate) mod tests {
         assert_eq!(fast.final_bake_resolution(1024, false), 1024);
         assert_eq!(fast.final_bake_resolution(256, false), 256);
         assert_eq!(fast.final_bake_resolution(2048, true), 2048);
+
+        // Cannon is a genuine full-density test: every texel traces 128 AO,
+        // 64 Thickness and 64 Sky rays, plus the normal nine-ray buried probe.
+        let mut cannon = settings.clone();
+        cannon.apply_quality(Quality::Cannon);
+        assert_eq!(cannon.final_bake_spatial_factor(), 1);
+        assert_eq!(cannon.ao_rays, 128);
+        assert_eq!(cannon.thickness_rays, 64);
+        assert_eq!(cannon.sky_rays, 64);
+        assert_eq!(cannon.final_bake_rays_per_texel(), 266);
+        assert!((cannon.adaptive_ray_samples_per_output_texel() - 266.0).abs() < 1e-6);
+        assert_eq!(cannon.final_bake_resolution(2048, false), 2048);
+
+        // The shadow-only job traces AO + the shared cavity result at full density.
+        cannon.maps = (1 << 0) | (1 << 2);
+        assert_eq!(cannon.final_bake_rays_per_texel(), 137);
+        assert!((cannon.adaptive_ray_samples_per_output_texel() - 137.0).abs() < 1e-6);
 
         settings.maps &= !((1 << 0) | (1 << 2));
         assert_eq!(settings.total_rays_per_texel(), 65);
