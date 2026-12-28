@@ -296,6 +296,10 @@ pub const OPTIONAL_MAPS: [usize; 7] = [0, 1, 2, 3, 4, 5, 6];
 /// Maximum extra BVH rays used by the buried-surface check when AO or cavity
 /// is enabled. Some texels skip this check when its result cannot change either map.
 const BURIED_TEST_RAYS_PER_TEXEL: u32 = 9;
+/// Final bakes distribute Thickness and Sky Exposure samples across adjacent
+/// texels. The geometry-aware denoiser then combines the spatially interleaved
+/// estimates while respecting world position, normals and mesh parts.
+const SPATIAL_RAY_SHARE_FACTOR: u32 = 2;
 /// Map bits always baked.
 const ALWAYS_MAPS: u32 = ALL_MAPS & !0b111_1111;
 
@@ -521,11 +525,19 @@ impl BakeSettings {
         }
     }
 
-    /// Worst-case ray budget per texel. The buried-surface probe is included
-    /// whenever AO or cavity is enabled; it can be skipped on texels where both
-    /// outputs are already zero. Optional maps disabled by the user contribute
-    /// no rays.
+    /// Worst-case ray budget per texel before spatial sharing. The buried-surface
+    /// probe is included whenever AO or cavity is enabled; it can be skipped on
+    /// texels where both outputs are already zero. Optional maps disabled by the
+    /// user contribute no rays.
     pub fn total_rays_per_texel(&self) -> u32 {
+        self.total_rays_per_texel_with_spatial_sharing(1)
+    }
+
+    /// Effective work for one texel when Thickness and Sky Exposure distribute
+    /// their samples across neighboring texels. Across each share group the
+    /// original full Hammersley set is still represented.
+    pub fn total_rays_per_texel_with_spatial_sharing(&self, factor: u32) -> u32 {
+        let factor = factor.max(1);
         // A low-poly-only bake traces a single projection ray per texel.
         let projection = if self.high_poly.is_some() { self.aa * self.aa } else { 1 };
         // AO and cavity share one direction set and the optional buried probe.
@@ -534,8 +546,8 @@ impl BakeSettings {
         } else {
             0
         };
-        let thickness = if self.bakes(3) { self.thickness_rays } else { 0 };
-        let sky = if self.bakes(4) { self.sky_rays } else { 0 };
+        let thickness = if self.bakes(3) { self.thickness_rays.div_ceil(factor) } else { 0 };
+        let sky = if self.bakes(4) { self.sky_rays.div_ceil(factor) } else { 0 };
         // A flow walk traces about two rays per step.
         let custom: u32 = self
             .baked_custom()
@@ -2847,11 +2859,12 @@ impl GpuBaker {
     ) -> BakeRun {
         let started = Instant::now();
         let uploads = SceneUploads::borrowed(device, scene);
-        self.start_uploaded(device, queue, mesh, scene, settings, res, uploads, started)
+        self.start_uploaded(device, queue, mesh, scene, settings, res, uploads, started, 1)
     }
 
     /// Bake a prepared scene that can release its CPU arrays after each upload.
-    /// Live preview uses start because it keeps its prepared scene cached.
+    /// Final bakes spatially share Thickness and Sky Exposure rays; live preview
+    /// retains the full per-texel sampling pattern for a stable interactive view.
     pub fn start_owned(
         &self,
         device: &wgpu::Device,
@@ -2861,9 +2874,22 @@ impl GpuBaker {
         settings: &BakeSettings,
         res: u32,
     ) -> BakeRun {
+        self.start_owned_with_spatial_factor(device, queue, mesh, scene, settings, res, SPATIAL_RAY_SHARE_FACTOR)
+    }
+
+    fn start_owned_with_spatial_factor(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        mesh: &GpuMesh,
+        scene: &mut PreparedScene,
+        settings: &BakeSettings,
+        res: u32,
+        spatial_factor: u32,
+    ) -> BakeRun {
         let started = Instant::now();
         let uploads = SceneUploads::owned(device, scene);
-        self.start_uploaded(device, queue, mesh, scene, settings, res, uploads, started)
+        self.start_uploaded(device, queue, mesh, scene, settings, res, uploads, started, spatial_factor)
     }
 
     fn start_uploaded(
@@ -2876,7 +2902,9 @@ impl GpuBaker {
         res: u32,
         uploads: SceneUploads,
         started: Instant,
+        spatial_factor: u32,
     ) -> BakeRun {
+        let spatial_factor = match spatial_factor { 2 | 4 => spatial_factor, _ => 1 };
         let SceneUploads {
             nodes, bake_vertices, bake_triangles, fold_neighbors, tri_vcolor, parts, ids, seg_nodes, segs,
             low_corners, low_draws, cage: cage_vertices,
@@ -2986,7 +3014,7 @@ impl GpuBaker {
             ],
             c: [s.thickness_distance, if s.bakes(4) { s.sky_rays as f32 } else { 0.0 }, s.sky_cone_deg.to_radians().cos(), s.curvature_radius],
             d: [s.edge_threshold, scene.edge_max_distance, scene.curvature_scale, if s.high_poly.is_none() { 1.0 } else { 0.0 }],
-            e: [0.0, 0.0, 0.0, 1.0],
+            e: [0.0, 0.0, 0.0, spatial_factor as f32],
             f: [scene.edge_roots[0], scene.edge_roots[1], if cage.is_some() { 1.0 } else { 0.0 }, scene.edge_seed_curvature],
             // Random ray sets are picked per world cell of about two texels
             // (see `world_seed` in bake.wgsl).
@@ -3061,7 +3089,7 @@ impl GpuBaker {
             parts: scene.part_count,
             hard_edges: scene.hard_edges,
             resolution: res,
-            rays_per_texel: settings.total_rays_per_texel(),
+            rays_per_texel: settings.total_rays_per_texel_with_spatial_sharing(spatial_factor),
             prep_seconds: scene.prep_seconds,
             edge_max_distance: scene.edge_max_distance,
             id_regions: scene.id_regions.clone(),
@@ -3551,6 +3579,8 @@ pub(crate) mod tests {
     fn ray_budget_includes_buried_probe_and_respects_disabled_maps() {
         let mut settings = BakeSettings::default();
         assert_eq!(settings.total_rays_per_texel(), 138);
+        assert_eq!(settings.total_rays_per_texel_with_spatial_sharing(2), 106);
+        assert_eq!(settings.total_rays_per_texel_with_spatial_sharing(4), 90);
 
         settings.maps &= !((1 << 0) | (1 << 2));
         assert_eq!(settings.total_rays_per_texel(), 65);
@@ -3857,10 +3887,22 @@ pub(crate) mod tests {
         settings: &BakeSettings,
         res: u32,
     ) -> (BakedMaps, Arc<BakeReport>, Tex) {
+        run_bake_with_spatial_factor(device, queue, mesh, gpu_mesh, settings, res, SPATIAL_RAY_SHARE_FACTOR)
+    }
+
+    fn run_bake_with_spatial_factor(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        mesh: &Mesh,
+        gpu_mesh: &GpuMesh,
+        settings: &BakeSettings,
+        res: u32,
+        spatial_factor: u32,
+    ) -> (BakedMaps, Arc<BakeReport>, Tex) {
         let mut scene = prepare(mesh, settings, 0).expect("bake source");
         let baker = GpuBaker::new(device);
         let ctx = egui::Context::default();
-        let mut run = baker.start_owned(device, queue, gpu_mesh, &mut scene, settings, res);
+        let mut run = baker.start_owned_with_spatial_factor(device, queue, gpu_mesh, &mut scene, settings, res, spatial_factor);
         // The owned upload path must release every large CPU payload as soon
         // as its corresponding GPU buffer has been created.
         assert!(scene.nodes.is_empty());
@@ -4317,6 +4359,68 @@ pub(crate) mod tests {
         let mean = ao.iter().sum::<f32>() / ao.len() as f32;
         assert!(minimum >= 0.98, "OpenGL AO self-occluded an isolated plane: minimum {minimum}");
         assert!(mean >= 0.995, "OpenGL AO should leave an isolated plane fully exposed: mean {mean}");
+    }
+
+    /// Spatially interleaved ray samples keep Thickness and Sky Exposure close
+    /// to the full per-texel reference after the existing geometry-aware denoiser.
+    #[test]
+    #[ignore]
+    fn bake_spatial_rays_keep_thickness_and_sky_close_to_full_reference() {
+        let (device, queue) = gpu();
+        let mesh = Primitive::MaterialBall.build();
+        let gpu_mesh = GpuMesh::new(&device, &mesh);
+        let settings = BakeSettings::default();
+        let (reference, reference_report, reference_low) =
+            run_bake_with_spatial_factor(&device, &queue, &mesh, &gpu_mesh, &settings, 128, 1);
+        let (shared, shared_report, shared_low) =
+            run_bake_with_spatial_factor(&device, &queue, &mesh, &gpu_mesh, &settings, 128, 2);
+
+        assert_eq!(reference_report.rays_per_texel, 138);
+        assert_eq!(shared_report.rays_per_texel, 106);
+        assert_eq!(reference_report.baked & ((1 << 3) | (1 << 4)), (1 << 3) | (1 << 4));
+        assert_eq!(shared_report.baked & ((1 << 3) | (1 << 4)), (1 << 3) | (1 << 4));
+
+        let ref_low = read_texture(&device, &queue, &reference_low);
+        let shared_low_bytes = read_texture(&device, &queue, &shared_low);
+        let ref_thickness = read_texture(&device, &queue, &reference.maps[0]);
+        let shared_thickness = read_texture(&device, &queue, &shared.maps[0]);
+        let ref_sky = read_texture(&device, &queue, &reference.maps[1]);
+        let shared_sky = read_texture(&device, &queue, &shared.maps[1]);
+
+        let mut thickness_error = Vec::new();
+        let mut sky_error = Vec::new();
+        for i in 0..(128usize * 128) {
+            let inside = f32::from_le_bytes(ref_low[i * 16 + 12..i * 16 + 16].try_into().unwrap()) > 0.75
+                && f32::from_le_bytes(shared_low_bytes[i * 16 + 12..i * 16 + 16].try_into().unwrap()) > 0.75;
+            if !inside { continue; }
+            // Thickness is map A's alpha channel (Rgba8Unorm).
+            thickness_error.push((ref_thickness[i * 4 + 3] as f32 - shared_thickness[i * 4 + 3] as f32).abs() / 255.0);
+            // Sky Exposure is map B's red channel (Rgba16Float).
+            let ref_value = f16_to_f32(u16::from_le_bytes([ref_sky[i * 8], ref_sky[i * 8 + 1]]));
+            let shared_value = f16_to_f32(u16::from_le_bytes([shared_sky[i * 8], shared_sky[i * 8 + 1]]));
+            sky_error.push((ref_value - shared_value).abs());
+        }
+        assert!(!thickness_error.is_empty(), "reference bake produced no valid UV texels");
+        assert_eq!(thickness_error.len(), sky_error.len());
+
+        let mean = |values: &[f32]| values.iter().sum::<f32>() / values.len() as f32;
+        let p95 = |values: &[f32]| {
+            let mut sorted = values.to_vec();
+            sorted.sort_by(f32::total_cmp);
+            sorted[((sorted.len() - 1) * 95) / 100]
+        };
+        let thickness_mean = mean(&thickness_error);
+        let thickness_p95 = p95(&thickness_error);
+        let sky_mean = mean(&sky_error);
+        let sky_p95 = p95(&sky_error);
+        println!(
+            "spatial ray reference comparison: texels={} thickness MAE={thickness_mean:.4} P95={thickness_p95:.4}; sky MAE={sky_mean:.4} P95={sky_p95:.4}",
+            thickness_error.len(),
+        );
+        assert!(thickness_mean <= 0.04 && thickness_p95 <= 0.18,
+            "Thickness error exceeds reference tolerance: MAE={thickness_mean:.4}, P95={thickness_p95:.4}");
+        assert!(sky_mean <= 0.04 && sky_p95 <= 0.18,
+            "Sky Exposure error exceeds reference tolerance: MAE={sky_mean:.4}, P95={sky_p95:.4}");
     }
 
     /// Maps left out of the bake come out neutral and are reported missing.
