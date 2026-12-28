@@ -610,6 +610,7 @@ impl PainterApp {
 
 #[cfg(test)]
 mod swatch_tests{
+use super::*;
 #[test]
 fn legacy_standard_bake_preference_migrates_to_fast_only_once() {
     let migrated = Preferences::from_json(&json!({ "bake_quality": "Standard" }));
@@ -626,7 +627,6 @@ fn legacy_standard_bake_preference_migrates_to_fast_only_once() {
     assert_eq!(explicit_standard.bake_quality, Quality::Standard);
 }
 
-use super::*;
 #[test]fn swatches_round_trip(){let p=Preferences{swatches:vec![[255,0,0],[10,20,30]],..Preferences::default()};assert_eq!(Preferences::from_json(&p.to_json()).swatches,p.swatches);}
 #[test]fn malformed_swatches_skip(){let v=json!({"swatches":[[1,2,3],[1,2],"red",[300,0,0],null]});assert_eq!(Preferences::from_json(&v).swatches,vec![[1,2,3],[255,0,0]]);}
 #[test]fn recent_colors_enter_first_and_do_not_repeat(){
