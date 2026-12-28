@@ -965,8 +965,10 @@ fn cs_occ_upsample(@builtin(global_invocation_id) gid: vec3<u32>) {
     let n = safe_normalize(textureLoad(surf_nrm, c, 0).xyz, vec3<f32>(0.0, 1.0, 0.0));
     let part = textureLoad(surf_geo, c, 0).w;
     let texel = max(texel_size(c, textureLoad(low_pos, c, 0).xyz), 1e-6);
+    let flags = u32(u.g.w + 0.5);
+    let fast_mode = (flags & 16u) != 0u;
     if (stride <= 1u || (u32(c.x) % stride == 0u && u32(c.y) % stride == 0u)
-        || occlusion_needs_refine(c, stride, sp, n, part, texel)) {
+        || (!fast_mode && occlusion_needs_refine(c, stride, sp, n, part, texel))) {
         textureStore(occ_w, c, textureLoad(occ_t, c, 0));
         textureStore(bent_w, c, textureLoad(bent_t, c, 0));
         return;
@@ -1020,13 +1022,15 @@ fn cs_occlusion(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let sp = textureLoad(surf_pos, c, 0);
+    let flags = u32(u.g.w + 0.5);
+    let fast_mode = (flags & 16u) != 0u;
     let sample_stride = max(u32(u.e.w + 0.5), 1u);
     if (sample_stride > 1u
         && (u32(c.x) % sample_stride != 0u || u32(c.y) % sample_stride != 0u)) {
         let sample_n = safe_normalize(textureLoad(surf_nrm, c, 0).xyz, vec3<f32>(0.0, 1.0, 0.0));
         let sample_part = textureLoad(surf_geo, c, 0).w;
         let sample_texel = max(texel_size(c, textureLoad(low_pos, c, 0).xyz), 1e-6);
-        if (!occlusion_needs_refine(c, sample_stride, sp, sample_n, sample_part, sample_texel)) {
+        if (fast_mode || !occlusion_needs_refine(c, sample_stride, sp, sample_n, sample_part, sample_texel)) {
             return;
         }
     }
@@ -1084,7 +1088,6 @@ fn cs_occlusion(@builtin(global_invocation_id) gid: vec3<u32>) {
     // A hit within the active cutoff is sufficient to close the requested
     // visibility map(s) for this ray. When Cavity is disabled the host sets
     // this to AO distance, so any in-range hit is enough for AO.
-    let flags = u32(u.g.w + 0.5);
     early_hit_distance = select(u.b.z, u.b.y, (flags & 8u) != 0u);
     for (var i = 0u; i < ao_n; i++) {
         let r = hammersley(i, ao_n, shift_ao);
@@ -1117,7 +1120,8 @@ fn cs_occlusion(@builtin(global_invocation_id) gid: vec3<u32>) {
     // The buried probe only forces AO/cavity to zero. If both accumulators
     // are already zero, its result cannot change either map, so avoid the
     // extra nine BVH rays on that texel.
-    if (ao_n > 0u && (open > 0.0 || cav_open > 0.0) && buried(p + gs * bias, n, seed)) {
+    let buried_rays = select(BURY_RAYS, 3u, fast_mode);
+    if (ao_n > 0u && (open > 0.0 || cav_open > 0.0) && buried(p + gs * bias, n, seed, buried_rays)) {
         ao = 0.0;
         cavity = 0.0;
     }
@@ -1188,11 +1192,12 @@ const BURY_RAYS: u32 = 9u;
 // first meet the back of a face. (Only the outward hemisphere: rays into the
 // point's own part would meet its front.) Open sheets only catch the rays
 // heading their way.
-fn buried(o: vec3<f32>, n: vec3<f32>, seed: u32) -> bool {
+fn buried(o: vec3<f32>, n: vec3<f32>, seed: u32, ray_count: u32) -> bool {
     let shift = rand2(seed ^ 0x85ebca6bu);
+    let rays = clamp(ray_count, 1u, BURY_RAYS);
     var back = 0u;
-    for (var i = 0u; i < BURY_RAYS; i++) {
-        let d = cone_dir(n, 0.0, hammersley(i, BURY_RAYS, shift));
+    for (var i = 0u; i < rays; i++) {
+        let d = cone_dir(n, 0.0, hammersley(i, rays, shift));
         let h = intersect(o, d, 1e6, false);
         if (h.tri != NONE) {
             // Count rays that enter the back of the stored geometric face.
@@ -1207,18 +1212,17 @@ fn buried(o: vec3<f32>, n: vec3<f32>, seed: u32) -> bool {
                 back += 1u;
             }
         }
-        // The threshold is six of nine. Stop as soon as either outcome is
-        // inevitable; this preserves the exact vote while avoiding needless
-        // BVH traversals for clearly exposed or clearly buried texels.
-        if (back * 3u >= BURY_RAYS * 2u) {
+        // Two thirds of the short probe is enough to classify the point.
+        // Fast mode uses three rays; other presets retain the nine-ray vote.
+        if (back * 3u >= rays * 2u) {
             return true;
         }
-        let remaining = BURY_RAYS - i - 1u;
-        if ((back + remaining) * 3u < BURY_RAYS * 2u) {
+        let remaining = rays - i - 1u;
+        if ((back + remaining) * 3u < rays * 2u) {
             return false;
         }
     }
-    return back * 3u >= BURY_RAYS * 2u;
+    return back * 3u >= rays * 2u;
 }
 
 // ------------------------------------------------------------------ curvature
