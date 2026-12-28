@@ -536,6 +536,10 @@ impl BakeSettings {
     /// Effective work for one texel when Thickness and Sky Exposure distribute
     /// their samples across neighboring texels. Across each share group the
     /// original full Hammersley set is still represented.
+    pub fn final_bake_rays_per_texel(&self) -> u32 {
+        self.total_rays_per_texel_with_spatial_sharing(SPATIAL_RAY_SHARE_FACTOR)
+    }
+
     pub fn total_rays_per_texel_with_spatial_sharing(&self, factor: u32) -> u32 {
         let factor = factor.max(1);
         // A low-poly-only bake traces a single projection ray per texel.
@@ -3578,6 +3582,7 @@ pub(crate) mod tests {
     #[test]
     fn ray_budget_includes_buried_probe_and_respects_disabled_maps() {
         let mut settings = BakeSettings::default();
+        assert_eq!(settings.maps, ALL_MAPS, "all material channels remain baked by default");
         assert_eq!(settings.total_rays_per_texel(), 138);
         assert_eq!(settings.total_rays_per_texel_with_spatial_sharing(2), 106);
         assert_eq!(settings.total_rays_per_texel_with_spatial_sharing(4), 90);
