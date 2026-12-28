@@ -34,19 +34,20 @@ fn resolve(v: f32, lv: vec4<f32>, kind: f32, fix: vec2<f32>) -> f32 {
 
 @fragment
 fn fs_resolve(in: FsOut) -> @location(0) vec4<f32> {
+    let c = vec2<i32>(in.pos.xy);
     let v = textureSampleLevel(raw, samp, in.uv, 0.0);
     var f = array<vec2<f32>, 4>(vec2<f32>(0.0), vec2<f32>(0.0), vec2<f32>(0.0), vec2<f32>(0.0));
     if (u.levels[0].w > 0.5) {
-        f[0] = textureSampleLevel(fix0, samp, in.uv, 0.0).rg;
+        f[0] = textureLoad(fix0, c, 0).rg;
     }
     if (u.levels[1].w > 0.5) {
-        f[1] = textureSampleLevel(fix1, samp, in.uv, 0.0).rg;
+        f[1] = textureLoad(fix1, c, 0).rg;
     }
     if (u.levels[2].w > 0.5) {
-        f[2] = textureSampleLevel(fix2, samp, in.uv, 0.0).rg;
+        f[2] = textureLoad(fix2, c, 0).rg;
     }
     if (u.levels[3].w > 0.5) {
-        f[3] = textureSampleLevel(fix3, samp, in.uv, 0.0).rg;
+        f[3] = textureLoad(fix3, c, 0).rg;
     }
     return vec4<f32>(
         resolve(v.x, u.levels[0], u.kind.x, f[0]),
