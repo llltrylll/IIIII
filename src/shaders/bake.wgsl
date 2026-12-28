@@ -889,27 +889,27 @@ fn cs_surface(@builtin(global_invocation_id) gid: vec3<u32>) {
 // A coarse occlusion sample may only be reused by texels on the same local
 // surface. This rejects UV borders, hard edges, disconnected parts and
 // nearby folded surfaces before they can share AO/Thickness/Sky values.
-fn occ_sample_compatible(center: vec2<i32>, sample: vec2<i32>) -> bool {
+fn occ_sample_compatible(
+    center: vec2<i32>,
+    sample: vec2<i32>,
+    center_pos: vec4<f32>,
+    center_normal: vec3<f32>,
+    center_part: f32,
+    texel: f32,
+) -> bool {
     if (!in_bounds(sample)) {
         return false;
     }
-    let cp = textureLoad(surf_pos, center, 0);
     let sp = textureLoad(surf_pos, sample, 0);
-    if (cp.w < 0.0 || sp.w < 0.0) {
+    if (sp.w < 0.0 || textureLoad(surf_geo, sample, 0).w != center_part) {
         return false;
     }
-    let part = textureLoad(surf_geo, center, 0).w;
-    if (textureLoad(surf_geo, sample, 0).w != part) {
+    let sn = safe_normalize(textureLoad(surf_nrm, sample, 0).xyz, center_normal);
+    if (dot(center_normal, sn) < 0.82) {
         return false;
     }
-    let n = safe_normalize(textureLoad(surf_nrm, center, 0).xyz, vec3<f32>(0.0, 1.0, 0.0));
-    let sn = safe_normalize(textureLoad(surf_nrm, sample, 0).xyz, n);
-    if (dot(n, sn) < 0.82) {
-        return false;
-    }
-    let texel = max(texel_size(center, textureLoad(low_pos, center, 0).xyz), 1e-6);
-    let delta = sp.xyz - cp.xyz;
-    if (distance(sp.xyz, cp.xyz) > texel * 7.0 || abs(dot(delta, n)) > texel * 2.5) {
+    let delta = sp.xyz - center_pos.xyz;
+    if (distance(sp.xyz, center_pos.xyz) > texel * 7.0 || abs(dot(delta, center_normal)) > texel * 2.5) {
         return false;
     }
     return true;
@@ -917,8 +917,7 @@ fn occ_sample_compatible(center: vec2<i32>, sample: vec2<i32>) -> bool {
 
 // Texels near geometric/UV discontinuities are still traced at full density.
 // Ordinary interiors are reconstructed from the surrounding coarse samples.
-fn occlusion_needs_refine(c: vec2<i32>, stride: u32) -> bool {
-    let center = textureLoad(surf_pos, c, 0);
+fn occlusion_needs_refine(c: vec2<i32>, stride: u32, center: vec4<f32>, n: vec3<f32>, part: f32, texel: f32) -> bool {
     if (center.w < 0.0) {
         return false;
     }
@@ -929,7 +928,7 @@ fn occlusion_needs_refine(c: vec2<i32>, stride: u32) -> bool {
         vec2<i32>(0, 1),
     );
     for (var i = 0u; i < 4u; i++) {
-        if (!occ_sample_compatible(c, c + dirs[i])) {
+        if (!occ_sample_compatible(c, c + dirs[i], center, n, part, texel)) {
             return true;
         }
     }
@@ -942,7 +941,7 @@ fn occlusion_needs_refine(c: vec2<i32>, stride: u32) -> bool {
     for (var y = 0u; y < 2u; y++) {
         for (var x = 0u; x < 2u; x++) {
             let q = vec2<i32>(select(base.x, high.x, x == 1u), select(base.y, high.y, y == 1u));
-            if (occ_sample_compatible(c, q)) {
+            if (occ_sample_compatible(c, q, center, n, part, texel)) {
                 supported = true;
             }
         }
@@ -964,8 +963,11 @@ fn cs_occ_upsample(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let stride = max(u32(u.e.w + 0.5), 1u);
     let span = i32(stride);
+    let n = safe_normalize(textureLoad(surf_nrm, c, 0).xyz, vec3<f32>(0.0, 1.0, 0.0));
+    let part = textureLoad(surf_geo, c, 0).w;
+    let texel = max(texel_size(c, textureLoad(low_pos, c, 0).xyz), 1e-6);
     if (stride <= 1u || (u32(c.x) % stride == 0u && u32(c.y) % stride == 0u)
-        || occlusion_needs_refine(c, stride)) {
+        || occlusion_needs_refine(c, stride, sp, n, part, texel)) {
         textureStore(occ_w, c, textureLoad(occ_t, c, 0));
         textureStore(bent_w, c, textureLoad(bent_t, c, 0));
         return;
@@ -976,8 +978,6 @@ fn cs_occ_upsample(@builtin(global_invocation_id) gid: vec3<u32>) {
     let last_sample = ((dims - vec2<i32>(1)) / span) * span;
     let high = min(base + vec2<i32>(span), last_sample);
     let frac = vec2<f32>(c - base) / f32(span);
-    let n = safe_normalize(textureLoad(surf_nrm, c, 0).xyz, vec3<f32>(0.0, 1.0, 0.0));
-    let texel = max(texel_size(c, textureLoad(low_pos, c, 0).xyz), 1e-6);
     var occ_sum = vec4<f32>(0.0);
     var bent_sum = vec3<f32>(0.0);
     var weight_sum = 0.0;
@@ -987,7 +987,7 @@ fn cs_occ_upsample(@builtin(global_invocation_id) gid: vec3<u32>) {
             let wx = select(1.0 - frac.x, frac.x, x == 1u);
             let wy = select(1.0 - frac.y, frac.y, y == 1u);
             let spatial = wx * wy;
-            if (spatial <= 0.0 || !occ_sample_compatible(c, q)) {
+            if (spatial <= 0.0 || !occ_sample_compatible(c, q, sp, n, part, texel)) {
                 continue;
             }
             let qp = textureLoad(surf_pos, q, 0);
@@ -1020,13 +1020,17 @@ fn cs_occlusion(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (!in_bounds(c)) {
         return;
     }
+    let sp = textureLoad(surf_pos, c, 0);
     let sample_stride = max(u32(u.e.w + 0.5), 1u);
     if (sample_stride > 1u
-        && (u32(c.x) % sample_stride != 0u || u32(c.y) % sample_stride != 0u)
-        && !occlusion_needs_refine(c, sample_stride)) {
-        return;
+        && (u32(c.x) % sample_stride != 0u || u32(c.y) % sample_stride != 0u)) {
+        let sample_n = safe_normalize(textureLoad(surf_nrm, c, 0).xyz, vec3<f32>(0.0, 1.0, 0.0));
+        let sample_part = textureLoad(surf_geo, c, 0).w;
+        let sample_texel = max(texel_size(c, textureLoad(low_pos, c, 0).xyz), 1e-6);
+        if (!occlusion_needs_refine(c, sample_stride, sp, sample_n, sample_part, sample_texel)) {
+            return;
+        }
     }
-    let sp = textureLoad(surf_pos, c, 0);
     if (sp.w < 0.0) {
         textureStore(occ_w, c, vec4<f32>(1.0));
         textureStore(bent_w, c, vec4<f32>(0.5, 1.0, 0.5, 1.0));
