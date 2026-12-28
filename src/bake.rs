@@ -3224,7 +3224,9 @@ impl GpuBaker {
             submitted += 1;
             run.next_tile += 1;
             let mut u = run.uniform;
-            u.e = [x as f32, y as f32, 0.0, run.next_tile as f32];
+            // Preserve e.w: it carries the spatial ray-sample stride to
+            // every occlusion tile. The former tile counter was unused by WGSL.
+            u.e = [x as f32, y as f32, 0.0, run.uniform.e[3]];
             if pass == 0 {
                 let ubuf = Self::uniform_buffer(device, &u);
                 let group = Self::group(
