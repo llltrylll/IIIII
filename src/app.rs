@@ -5564,7 +5564,6 @@ impl PainterApp {
             let scale = bake_res as f64 / self.engine.res as f64;
             let samples_per_output_texel = s.adaptive_ray_samples_per_output_texel() * scale * scale;
             let total_samples_m = s.adaptive_ray_samples_per_output_texel() * (bake_res as f64).powi(2) / 1e6;
-            let resolution_note = if s.quality == Quality::Fast { "Fast: half resolution" } else { "Full resolution" };
             ui.label(
                 egui::RichText::new(format!(
                     "≈{samples_per_output_texel:.2} interior ray samples per final texel · {total_samples_m:.2}M interior at {}² · UV boundaries refined",
