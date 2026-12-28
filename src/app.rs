@@ -2717,7 +2717,11 @@ impl PainterApp {
             stroke: None,
             stroke_raw_stamps: Vec::new(),
             resolved_stamps: Vec::new(),
-            bake_settings: BakeSettings::default(),
+            bake_settings: {
+                let mut settings = BakeSettings::default();
+                settings.apply_quality(Quality::Fast);
+                settings
+            },
             bake_job: None,
             baker: None,
             bake_cache_writes: Vec::new(),
@@ -5558,9 +5562,12 @@ impl PainterApp {
             labeled(ui, "Sky rays", |ui| ui.add(egui::Slider::new(&mut s.sky_rays, 0..=256)));
             ui.label(
                 egui::RichText::new(format!(
-                    "≈{:.1} interior ray samples per output texel · {:.0}M interior samples at {}²; boundaries refined",
-                    s.adaptive_ray_samples_per_output_texel(),
-                    s.adaptive_ray_samples_per_output_texel() * (self.engine.res as f64).powi(2) / 1e6,
+                    "≈{:.2} ray samples per final texel · {:.2}M total at {}²; Fast uses half resolution",
+                    s.adaptive_ray_samples_per_output_texel()
+                        * (s.final_bake_resolution(self.engine.res, false) as f64 / self.engine.res as f64).powi(2),
+                    s.adaptive_ray_samples_per_output_texel()
+                        * (s.final_bake_resolution(self.engine.res, false) as f64).powi(2) / 1e6
+                        * (self.engine.res as f64).powi(2) / (s.final_bake_resolution(self.engine.res, false) as f64).powi(2),
                     self.engine.res
                 ))
                 .small()
