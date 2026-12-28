@@ -963,6 +963,7 @@ fn cs_occ_upsample(@builtin(global_invocation_id) gid: vec3<u32>) {
     let stride = max(u32(u.e.w + 0.5), 1u);
     let span = i32(stride);
     let n = safe_normalize(textureLoad(surf_nrm, c, 0).xyz, vec3<f32>(0.0, 1.0, 0.0));
+    let part = textureLoad(surf_geo, c, 0).w;
     let texel = max(texel_size(c, textureLoad(low_pos, c, 0).xyz), 1e-6);
     // cs_occlusion marks skipped texels with bent alpha=0. All others were
     // ray-traced (grid samples or refined boundaries) and must be preserved.

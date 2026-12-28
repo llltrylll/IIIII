@@ -550,14 +550,6 @@ impl BakeSettings {
         }
     }
 
-    /// Worst-case ray budget per texel before spatial sharing. The buried-surface
-    /// probe is included whenever AO or cavity is enabled; it can be skipped on
-    /// texels where both outputs are already zero. Optional maps disabled by the
-    /// user contribute no rays.
-    pub fn total_rays_per_texel(&self) -> u32 {
-        self.total_rays_per_texel_with_spatial_sharing(1)
-    }
-
     /// Effective work for one texel when Thickness and Sky Exposure distribute
     /// their samples across neighboring texels. Across each share group the
     /// original full Hammersley set is still represented.
