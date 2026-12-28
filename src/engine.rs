@@ -3140,16 +3140,21 @@ impl Engine {
             return false;
         }
 
+        let target_res = ao_source.width.max(self.maps[0].width);
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        let ao = if ao_source.width != self.res {
-            self.resample(&mut encoder, &ao_source, self.res)
-        } else {
-            ao_source
-        };
+        // Keep the higher-resolution AO result. When it is larger than the
+        // existing packed map, upscale the old non-AO channels once; the merge
+        // shader then replaces only red without throwing away the new texels.
+        let old_upscaled = (self.maps[0].width != target_res)
+            .then(|| self.resample(&mut encoder, &self.maps[0], target_res));
+        let old_map = old_upscaled.as_ref().unwrap_or(&self.maps[0]);
+        let ao_resampled = (ao_source.width != target_res)
+            .then(|| self.resample(&mut encoder, &ao_source, target_res));
+        let ao = ao_resampled.as_ref().unwrap_or(&ao_source);
         let merged = self.new_tex(
             "ambient occlusion map (rebaked)",
-            self.res,
-            self.res,
+            target_res,
+            target_res,
             MAP_FORMATS[0],
             LAYER_USAGE | wgpu::TextureUsages::STORAGE_BINDING,
         );
@@ -3158,7 +3163,7 @@ impl Engine {
             label: Some("merge ambient occlusion"),
             layout: &self.p.merge_ao_bgl,
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&self.maps[0].view) },
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&old_map.view) },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&ao.view) },
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&merged.view) },
             ],
@@ -3170,7 +3175,7 @@ impl Engine {
             });
             pass.set_pipeline(&self.p.merge_ao);
             pass.set_bind_group(0, &bind_group, &[]);
-            pass.dispatch_workgroups(self.res.div_ceil(8), self.res.div_ceil(8), 1);
+            pass.dispatch_workgroups(target_res.div_ceil(8), target_res.div_ceil(8), 1);
         }
         self.queue.submit([encoder.finish()]);
 
@@ -3376,7 +3381,10 @@ impl Engine {
                     wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(&self.sampler) },
                 ],
             });
-            let res = self.res;
+            // Packed maps can have a supersampled AO texture independent of
+            // the document's painting resolution. Resolve levels/fixes at the
+            // actual source-map size so this stage does not silently reduce it.
+            let res = self.maps[t].width;
             let reuse = self.resolved[t].as_ref().is_some_and(|r| r.width == res);
             if !reuse {
                 self.resolved[t] = Some(self.new_tex("resolved map", res, res, MAP_FORMATS[t], LAYER_USAGE));
