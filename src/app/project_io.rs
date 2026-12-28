@@ -1100,7 +1100,8 @@ impl PainterApp {
             // 4: project channel selection and per-object visibility.
             // 5: the baked ID source is stored independently for each Texture Set.
             // 6: retain the preferred source separately from a temporary high-poly fallback.
-            "version": 6,
+            // 7: migrate legacy Standard defaults to the faster half-resolution preset.
+            "version": 7,
             "active_channels": self.active_channels,
             "mesh": mesh_json,
             "texture_sets": sets,
@@ -1220,9 +1221,13 @@ impl PainterApp {
             manifest["active_channels"].as_array().and_then(|channels| channels.get(i)).and_then(Value::as_bool).unwrap_or(true)
         });
         let bv = &manifest["bake"];
+        let project_version = manifest["version"].as_u64().unwrap_or(1);
         let mut bs = crate::bake::BakeSettings::default();
-        if let Some(q) = s(bv, "quality") {
-            bs.quality = Quality::ALL.into_iter().find(|x| format!("{x:?}") == q).unwrap_or(bs.quality);
+        let saved_quality = s(bv, "quality")
+            .and_then(|name| Quality::ALL.into_iter().find(|x| format!("{x:?}") == name));
+        let migrate_legacy_standard = project_version < 7 && saved_quality == Some(Quality::Standard);
+        if let Some(q) = saved_quality {
+            bs.quality = q;
         }
         bs.high_poly = s(bv, "high_poly").map(PathBuf::from).filter(|p| p.is_file());
         bs.front = f(bv, "front", bs.front);
@@ -1259,6 +1264,11 @@ impl PainterApp {
             .filter_map(|(k, cv)| custom_map_from(cv, k as u32 + 1))
             .collect();
         bs.id_source = id_source(bv, "id_source", IdSource::MeshParts);
+        // Before format 7, Standard was the default preset. Migrate it to Fast
+        // once, including its ray counts; later projects retain an explicit choice.
+        if migrate_legacy_standard {
+            bs.apply_quality(Quality::Fast);
+        }
         // Keep the source selected for the next bake separate from the source
         // actually used by the stored ID map. Older projects have no separate
         // field, so their saved ID source remains the best available fallback.
