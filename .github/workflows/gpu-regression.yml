@@ -8,6 +8,7 @@ on:
       - gpt/integrated-three-fronts
       - gpt/mt-current-brush-model-lighting-20261223
       - gpt/fix-bake-tutorial-responsive-20261225
+      - gpt/keep-all-maps-spatial-ray-bake-20261227
       - feat/composite-uv-diagnostics-20261118
       - perf/postfx-bind-group-cache-20261120
   workflow_dispatch:
@@ -130,6 +131,9 @@ jobs:
 
       - name: Vulkan bake - AO detects occlusion and skipped maps stay neutral
         run: "cargo test --locked --bin material_painter bake::tests::bake_skips_maps_left_out -- --ignored --exact --nocapture --test-threads 1"
+
+      - name: Vulkan bake - spatially shared Thickness and Sky Exposure match reference
+        run: "cargo test --locked --bin material_painter bake::tests::bake_spatial_rays_keep_thickness_and_sky_close_to_full_reference -- --ignored --exact --nocapture --test-threads 1"
 
 
       # Keep the correctness gates focused on brush/mask GPU parity.
