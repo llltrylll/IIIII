@@ -2329,13 +2329,17 @@ const MAX_IN_FLIGHT: usize = 3;
 const DILATE: u32 = 16;
 
 /// OpenGL shares the integrated GPU with the viewport: the tiles the next frame
-/// may submit, from how long the last one took. Aims at about 30 frames a
-/// second while baking, without leaving a fast GPU idle.
+/// may submit, from how long the last one took.
+///
+/// Finished tiles are only seen once per frame, so the bake moves at `budget`
+/// tiles per frame. Backing off at 40 ms pinned a Vega 8 to the two-tile floor
+/// (45 ms frames, about 24 s per 2K texture set). Trade some smoothness for
+/// speed while baking: settle at roughly 10 to 14 frames a second.
 fn gl_tile_budget(budget: usize, frame: std::time::Duration) -> usize {
-    if frame > std::time::Duration::from_millis(40) {
+    if frame > std::time::Duration::from_millis(100) {
         (budget - budget.div_ceil(4)).max(GL_MIN_TILES)
-    } else if frame < std::time::Duration::from_millis(36) {
-        (budget + 1).min(GL_MAX_TILES)
+    } else if frame < std::time::Duration::from_millis(70) {
+        (budget + 2).min(GL_MAX_TILES)
     } else {
         budget
     }
@@ -3470,9 +3474,11 @@ pub(crate) mod tests {
     #[test]
     fn gl_tile_budget_follows_the_frame_time() {
         let ms = std::time::Duration::from_millis;
-        assert_eq!(gl_tile_budget(4, ms(16)), 5);
-        assert_eq!(gl_tile_budget(4, ms(38)), 4);
-        assert_eq!(gl_tile_budget(8, ms(76)), 6);
+        assert_eq!(gl_tile_budget(4, ms(16)), 6);
+        // Measured on a Vega 8: 45 ms frames must not hold the queue at the floor.
+        assert_eq!(gl_tile_budget(GL_MIN_TILES, ms(45)), GL_MIN_TILES + 2);
+        assert_eq!(gl_tile_budget(8, ms(85)), 8);
+        assert_eq!(gl_tile_budget(8, ms(120)), 6);
         assert_eq!(gl_tile_budget(GL_MIN_TILES, ms(200)), GL_MIN_TILES);
         assert_eq!(gl_tile_budget(GL_MAX_TILES, ms(16)), GL_MAX_TILES);
     }
