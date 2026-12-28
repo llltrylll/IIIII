@@ -226,7 +226,7 @@ impl Quality {
             Quality::Standard => "Standard",
             Quality::High => "High",
             Quality::Ultra => "Ultra (final)",
-            Quality::Cannon => "Cannon (4K AO · experimental)",
+            Quality::Cannon => "Cannon (2K full-density AO · experimental)",
         }
     }
 }
@@ -504,10 +504,10 @@ impl BakeSettings {
             Quality::Standard => (2, 64, 32, 32),
             Quality::High => (3, 160, 64, 64),
             Quality::Ultra => (8, 384, 128, 128),
-            // High-resolution shadow test. AO is evaluated independently at
-            // every 4K texel with 32 rays; Thickness and Sky retain meaningful
-            // full-density budgets when the preset is used for a complete bake.
-            Quality::Cannon => (2, 32, 16, 16),
+            // Native-resolution brute-force test: every 2K output texel
+            // gets its own 128 AO rays, with full-density secondary map rays.
+            // No 2x/4x spatial sharing and no reduced-resolution output.
+            Quality::Cannon => (2, 128, 64, 64),
         };
         self.aa = aa;
         self.ao_rays = ao;
@@ -3717,22 +3717,22 @@ pub(crate) mod tests {
         assert_eq!(fast.final_bake_resolution(256, false), 256);
         assert_eq!(fast.final_bake_resolution(2048, true), 2048);
 
-        // Cannon traces every texel independently without spatial sharing.
-        // The high-resolution job path raises AO-only output to 4K separately.
+        // Cannon is 2K native output: every texel receives its own AO rays.
+        // The full bake additionally traces Thickness and Sky Exposure.
         let mut cannon = settings.clone();
         cannon.apply_quality(Quality::Cannon);
         assert_eq!(cannon.final_bake_spatial_factor(), 1);
-        assert_eq!(cannon.ao_rays, 32);
-        assert_eq!(cannon.thickness_rays, 16);
-        assert_eq!(cannon.sky_rays, 16);
-        assert_eq!(cannon.final_bake_rays_per_texel(), 74);
-        assert!((cannon.adaptive_ray_samples_per_output_texel() - 74.0).abs() < 1e-6);
+        assert_eq!(cannon.ao_rays, 128);
+        assert_eq!(cannon.thickness_rays, 64);
+        assert_eq!(cannon.sky_rays, 64);
+        assert_eq!(cannon.final_bake_rays_per_texel(), 266);
+        assert!((cannon.adaptive_ray_samples_per_output_texel() - 266.0).abs() < 1e-6);
         assert_eq!(cannon.final_bake_resolution(2048, false), 2048);
 
-        // The shadow-only job traces 32 AO + 9 buried probes and one projection ray.
+        // AO-only recalculation: 128 AO rays + 9 buried probes + 1 projection ray.
         cannon.maps = (1 << 0) | (1 << 2);
-        assert_eq!(cannon.final_bake_rays_per_texel(), 42);
-        assert!((cannon.adaptive_ray_samples_per_output_texel() - 42.0).abs() < 1e-6);
+        assert_eq!(cannon.final_bake_rays_per_texel(), 138);
+        assert!((cannon.adaptive_ray_samples_per_output_texel() - 138.0).abs() < 1e-6);
 
         settings.maps &= !((1 << 0) | (1 << 2));
         assert_eq!(settings.total_rays_per_texel(), 65);
