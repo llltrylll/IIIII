@@ -890,7 +890,6 @@ fn cs_surface(@builtin(global_invocation_id) gid: vec3<u32>) {
 // surface. This rejects UV borders, hard edges, disconnected parts and
 // nearby folded surfaces before they can share AO/Thickness/Sky values.
 fn occ_sample_compatible(
-    center: vec2<i32>,
     sample: vec2<i32>,
     center_pos: vec4<f32>,
     center_normal: vec3<f32>,
@@ -928,7 +927,7 @@ fn occlusion_needs_refine(c: vec2<i32>, stride: u32, center: vec4<f32>, n: vec3<
         vec2<i32>(0, 1),
     );
     for (var i = 0u; i < 4u; i++) {
-        if (!occ_sample_compatible(c, c + dirs[i], center, n, part, texel)) {
+        if (!occ_sample_compatible(c + dirs[i], center, n, part, texel)) {
             return true;
         }
     }
@@ -941,7 +940,7 @@ fn occlusion_needs_refine(c: vec2<i32>, stride: u32, center: vec4<f32>, n: vec3<
     for (var y = 0u; y < 2u; y++) {
         for (var x = 0u; x < 2u; x++) {
             let q = vec2<i32>(select(base.x, high.x, x == 1u), select(base.y, high.y, y == 1u));
-            if (occ_sample_compatible(c, q, center, n, part, texel)) {
+            if (occ_sample_compatible(q, center, n, part, texel)) {
                 supported = true;
             }
         }
@@ -987,7 +986,7 @@ fn cs_occ_upsample(@builtin(global_invocation_id) gid: vec3<u32>) {
             let wx = select(1.0 - frac.x, frac.x, x == 1u);
             let wy = select(1.0 - frac.y, frac.y, y == 1u);
             let spatial = wx * wy;
-            if (spatial <= 0.0 || !occ_sample_compatible(c, q, sp, n, part, texel)) {
+            if (spatial <= 0.0 || !occ_sample_compatible(q, sp, n, part, texel)) {
                 continue;
             }
             let qp = textureLoad(surf_pos, q, 0);
