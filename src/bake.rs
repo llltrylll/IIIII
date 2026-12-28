@@ -206,7 +206,7 @@ impl CustomMap {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Quality {
-    /// Fast final bake: half-resolution maps and a deliberately small ray budget.
+    /// Fast final bake: native-resolution maps and a deliberately small ray budget.
     Fast,
     Draft,
     Standard,
@@ -218,7 +218,7 @@ impl Quality {
     pub const ALL: [Quality; 5] = [Quality::Fast, Quality::Draft, Quality::Standard, Quality::High, Quality::Ultra];
     pub fn name(self) -> &'static str {
         match self {
-            Quality::Fast => "Fast (half resolution)",
+            Quality::Fast => "Fast (reduced rays)",
             Quality::Draft => "Draft (fast preview)",
             Quality::Standard => "Standard",
             Quality::High => "High",
@@ -507,19 +507,14 @@ impl BakeSettings {
         self.sky_rays = sky;
     }
 
-    /// Fast mode computes at half the Texture Set resolution and relies on
-    /// Engine::set_maps to upscale the packed maps (ID uses nearest sampling).
-    /// ID-only rebakes stay full-resolution so categorical boundaries are not softened.
-    pub fn final_bake_resolution(&self, output_res: u32, id_only: bool) -> u32 {
-        if self.quality == Quality::Fast && !id_only {
-            (output_res / 2).max(256)
-        } else {
-            output_res
-        }
+    /// All quality modes bake at the Texture Set's native output resolution.
+    /// Fast gains speed from fewer rays and spatial sharing, not from downscaling.
+    pub fn final_bake_resolution(&self, output_res: u32, _id_only: bool) -> u32 {
+        output_res
     }
 
-    /// Fast mode deliberately uses a wider spatial stride; the final upsample
-    /// keeps samples surface-aware but does not ray-refine every boundary texel.
+    /// Fast mode deliberately uses a wider spatial stride and reconstructs
+    /// interior samples with surface-aware interpolation.
     pub fn final_bake_spatial_factor(&self) -> u32 {
         if self.quality == Quality::Fast { 4 } else { SPATIAL_RAY_SHARE_FACTOR }
     }
@@ -2976,9 +2971,9 @@ impl GpuBaker {
         } = uploads;
         let res = res.min(MAX_BAKE_RES);
         let dilate_tile_size = if self.is_gl { GL_TILE } else { TILE };
-        // Fast runs at half the output resolution, so half as many dilation
-        // steps preserve the same padding in final output pixels.
-        let dilate_steps = if settings.quality == Quality::Fast { DILATE / 2 } else { DILATE };
+        // Fast now bakes at the output resolution too, so retain the full UV
+        // dilation radius instead of compensating for a half-resolution bake.
+        let dilate_steps = DILATE;
         let uv_tiles = uv_tile_coordinates(&scene.uv_bounds, res, dilate_tile_size, dilate_steps);
         let uv_dilation_scissor = uv_dilation_scissor(&uv_tiles, res, dilate_tile_size);
         let full_grid_tiles = (res.div_ceil(dilate_tile_size) as usize).pow(2);
@@ -3705,8 +3700,8 @@ pub(crate) mod tests {
         assert_eq!(fast.final_bake_spatial_factor(), 4);
         assert_eq!(fast.final_bake_rays_per_texel(), 14);
         assert!((fast.adaptive_ray_samples_per_output_texel() - 1.8125).abs() < 1e-6);
-        assert_eq!(fast.final_bake_resolution(2048, false), 1024);
-        assert_eq!(fast.final_bake_resolution(1024, false), 512);
+        assert_eq!(fast.final_bake_resolution(2048, false), 2048);
+        assert_eq!(fast.final_bake_resolution(1024, false), 1024);
         assert_eq!(fast.final_bake_resolution(256, false), 256);
         assert_eq!(fast.final_bake_resolution(2048, true), 2048);
 
@@ -5305,13 +5300,13 @@ mod uv_tile_coordinate_tests {
     }
 
     #[test]
-    fn fast_half_resolution_uses_half_the_uv_dilation_padding() {
-        let uv = [[143.0 / 1024.0, 143.0 / 1024.0, 143.0 / 1024.0, 143.0 / 1024.0]];
-        let full = uv_tile_coordinates(&uv, 1024, 128, DILATE);
-        let fast = uv_tile_coordinates(&uv, 1024, 128, DILATE / 2);
+    fn fast_native_resolution_keeps_full_uv_dilation_padding() {
+        let uv = [[143.0 / 2048.0, 143.0 / 2048.0, 143.0 / 2048.0, 143.0 / 2048.0]];
+        let full = uv_tile_coordinates(&uv, 2048, 128, DILATE);
+        let fast = uv_tile_coordinates(&uv, 2048, 128, DILATE);
         assert!(full.contains(&[0, 0]));
         assert!(full.contains(&[128, 128]));
-        assert_eq!(fast, vec![[128, 128]]);
+        assert_eq!(fast, full);
     }
 
     #[test]
