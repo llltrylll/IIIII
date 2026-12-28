@@ -1259,6 +1259,11 @@ impl PainterApp {
             .filter_map(|(k, cv)| custom_map_from(cv, k as u32 + 1))
             .collect();
         bs.id_source = id_source(bv, "id_source", IdSource::MeshParts);
+        // The discarded "Fast" and "Cannon" test builds saved their own ray counts
+        // (Fast: 8 AO rays). Put those projects back on Standard.
+        if matches!(bv["quality"].as_str(), Some("Fast" | "Cannon")) {
+            bs.apply_quality(Quality::Standard);
+        }
         // Keep the source selected for the next bake separate from the source
         // actually used by the stored ID map. Older projects have no separate
         // field, so their saved ID source remains the best available fallback.
