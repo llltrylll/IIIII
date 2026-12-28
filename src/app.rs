@@ -5559,8 +5559,8 @@ impl PainterApp {
             ui.label(
                 egui::RichText::new(format!(
                     "≈{:.1} interior ray samples per output texel · {:.0}M interior samples at {}²; boundaries refined",
-                    s.final_bake_rays_per_texel() as f64 / 4.0,
-                    s.final_bake_rays_per_texel() as f64 / 4.0 * (self.engine.res as f64).powi(2) / 1e6,
+                    s.adaptive_ray_samples_per_output_texel(),
+                    s.adaptive_ray_samples_per_output_texel() * (self.engine.res as f64).powi(2) / 1e6,
                     self.engine.res
                 ))
                 .small()
