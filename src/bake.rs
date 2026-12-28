@@ -550,6 +550,12 @@ impl BakeSettings {
         }
     }
 
+    /// Legacy full-density ray budget, retained for unit-test reference values.
+    #[cfg(test)]
+    pub fn total_rays_per_texel(&self) -> u32 {
+        self.total_rays_per_texel_with_spatial_sharing(1)
+    }
+
     /// Effective work for one texel when Thickness and Sky Exposure distribute
     /// their samples across neighboring texels. Across each share group the
     /// original full Hammersley set is still represented.
