@@ -5560,7 +5560,7 @@ impl PainterApp {
             labeled(ui, "AO rays", |ui| ui.add(egui::Slider::new(&mut s.ao_rays, 4..=512)));
             labeled(ui, "Thickness rays", |ui| ui.add(egui::Slider::new(&mut s.thickness_rays, 0..=256)));
             labeled(ui, "Sky rays", |ui| ui.add(egui::Slider::new(&mut s.sky_rays, 0..=256)));
-            let bake_res = s.final_bake_resolution(self.engine.res, false);
+            let bake_res = s.final_bake_resolution(self.engine.res.min(bake::MAX_BAKE_RES), false);
             let scale = bake_res as f64 / self.engine.res as f64;
             let samples_per_output_texel = s.adaptive_ray_samples_per_output_texel() * scale * scale;
             let total_samples_m = s.adaptive_ray_samples_per_output_texel() * (bake_res as f64).powi(2) / 1e6;
