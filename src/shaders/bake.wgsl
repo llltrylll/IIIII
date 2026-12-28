@@ -963,12 +963,11 @@ fn cs_occ_upsample(@builtin(global_invocation_id) gid: vec3<u32>) {
     let stride = max(u32(u.e.w + 0.5), 1u);
     let span = i32(stride);
     let n = safe_normalize(textureLoad(surf_nrm, c, 0).xyz, vec3<f32>(0.0, 1.0, 0.0));
-    let part = textureLoad(surf_geo, c, 0).w;
     let texel = max(texel_size(c, textureLoad(low_pos, c, 0).xyz), 1e-6);
-    let flags = u32(u.g.w + 0.5);
-    let fast_mode = (flags & 16u) != 0u;
-    if (stride <= 1u || (u32(c.x) % stride == 0u && u32(c.y) % stride == 0u)
-        || (!fast_mode && occlusion_needs_refine(c, stride, sp, n, part, texel))) {
+    // cs_occlusion marks skipped texels with bent alpha=0. All others were
+    // ray-traced (grid samples or refined boundaries) and must be preserved.
+    let was_traced = textureLoad(bent_t, c, 0).w > 0.5;
+    if (stride <= 1u || was_traced) {
         textureStore(occ_w, c, textureLoad(occ_t, c, 0));
         textureStore(bent_w, c, textureLoad(bent_t, c, 0));
         return;
@@ -1027,13 +1026,13 @@ fn cs_occlusion(@builtin(global_invocation_id) gid: vec3<u32>) {
     let sample_stride = max(u32(u.e.w + 0.5), 1u);
     if (sample_stride > 1u
         && (u32(c.x) % sample_stride != 0u || u32(c.y) % sample_stride != 0u)) {
-        if (fast_mode) {
-            return;
-        }
         let sample_n = safe_normalize(textureLoad(surf_nrm, c, 0).xyz, vec3<f32>(0.0, 1.0, 0.0));
         let sample_part = textureLoad(surf_geo, c, 0).w;
         let sample_texel = max(texel_size(c, textureLoad(low_pos, c, 0).xyz), 1e-6);
         if (!occlusion_needs_refine(c, sample_stride, sp, sample_n, sample_part, sample_texel)) {
+            // Alpha marks an untraced interior texel for the upsample pass.
+            // Boundary texels and small UV islands keep actual ray results.
+            textureStore(bent_w, c, vec4<f32>(0.5, 1.0, 0.5, 0.0));
             return;
         }
     }
