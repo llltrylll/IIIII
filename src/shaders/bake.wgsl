@@ -991,9 +991,10 @@ fn cs_occlusion(@builtin(global_invocation_id) gid: vec3<u32>) {
     // those estimates without crossing different parts or surface planes.
     // A factor of 1 retains the reference path (used by pixelwise GPU tests).
     let spatial_stride = max(u32(u.e.w + 0.5), 1u);
+    let checkerboard_phase = (u32(c.x) + u32(c.y)) & 1u;
     let phase = select(
         0u,
-        select(u32(c.x) & 1u, ((u32(c.y) & 1u) << 1u) | (u32(c.x) & 1u), spatial_stride == 4u),
+        select(checkerboard_phase, ((u32(c.y) & 1u) << 1u) | (u32(c.x) & 1u), spatial_stride == 4u),
         spatial_stride > 1u,
     );
 
