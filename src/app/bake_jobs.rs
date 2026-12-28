@@ -618,6 +618,7 @@ impl PainterApp {
             settings,
             id_only,
             set,
+            res,
             visible,
             phase_started: Instant::now(),
         });
@@ -737,7 +738,7 @@ impl PainterApp {
         // clear a whole batch without overlapping borrows of PainterApp.
         let Some(job) = self.bake_job.take() else { return };
         match job {
-            BakeJob::Preparing { rx, cancel, settings, id_only, set, visible, phase_started } => match rx.try_recv() {
+            BakeJob::Preparing { rx, cancel, settings, id_only, set, res, visible, phase_started } => match rx.try_recv() {
                 Ok(Ok(Prepared::Cached(entry))) => {
                     let uploaded = {
                         let rs = &self.rs;
@@ -778,7 +779,6 @@ impl PainterApp {
                     }
                 }
                 Ok(Ok(Prepared::Scene(mut scene, key))) => {
-                    let res = self.set_engines().get(set).map_or(self.engine.res, |e| e.res);
                     // Hidden triangles must not be rasterized into the UV maps either.
                     let visible_gpu_mesh = visible.as_ref().map(|mesh| GpuMesh::new(&self.rs.device, mesh));
                     let started = {
@@ -820,6 +820,7 @@ impl PainterApp {
                         settings,
                         id_only,
                         set,
+                        res,
                         visible,
                         phase_started,
                     });
