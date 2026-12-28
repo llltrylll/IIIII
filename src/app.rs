@@ -5547,6 +5547,13 @@ impl PainterApp {
             let s = &mut self.bake_settings;
 
             section(ui, "Quality");
+            if s.quality == Quality::Cannon {
+                ui.label(
+                    egui::RichText::new("Experimental shadow recalculation: AO is rendered at 2× the Texture Set resolution, up to 4096². This uses substantially more GPU memory.")
+                        .small()
+                        .color(theme::TEXT_DIM),
+                );
+            }
             labeled(ui, "Preset", |ui| {
                 egui::ComboBox::from_id_salt("bake quality").selected_text(s.quality.name()).show_ui(ui, |ui| {
                     for q in Quality::ALL {
