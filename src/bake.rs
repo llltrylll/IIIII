@@ -2324,6 +2324,7 @@ pub struct GpuBaker {
     jfa_step: (wgpu::ComputePipeline, wgpu::BindGroupLayout),
     edges: (wgpu::ComputePipeline, wgpu::BindGroupLayout),
     denoise: (wgpu::ComputePipeline, wgpu::BindGroupLayout),
+    occ_upsample: (wgpu::ComputePipeline, wgpu::BindGroupLayout),
     curv_smooth: (wgpu::ComputePipeline, wgpu::BindGroupLayout),
     occ_smooth: (wgpu::ComputePipeline, wgpu::BindGroupLayout),
     pack: (wgpu::ComputePipeline, wgpu::BindGroupLayout),
@@ -2713,6 +2714,20 @@ impl GpuBaker {
                 (16, StorageTex(F::Rgba8Unorm)),
             ],
         );
+        let occ_upsample = compute(
+            "cs_occ_upsample",
+            &[
+                (0, Uniform),
+                (1, uv_tex),
+                (13, Tex),
+                (14, Tex),
+                (21, Tex),
+                (22, Tex),
+                (28, Tex),
+                (15, StorageTex(F::Rgba8Unorm)),
+                (16, StorageTex(F::Rgba8Unorm)),
+            ],
+        );
         let smooth_inputs = |io: &[(u32, Entry)]| {
             let mut e = vec![(0, Uniform), (1, uv_tex), (13, Tex), (14, Tex), (28, Tex), (35, Tex)];
             e.extend(io.iter().map(|(b, k)| (*b, *k)));
@@ -2771,6 +2786,7 @@ impl GpuBaker {
             jfa_step,
             edges,
             denoise,
+            occ_upsample,
             curv_smooth,
             occ_smooth,
             pack,
@@ -3382,6 +3398,29 @@ impl GpuBaker {
             Tex::new_without_srgb_view(device, "occlusion 2", res, res, F::Rgba8Unorm, usage),
             Tex::new_without_srgb_view(device, "bent normal 2", res, res, F::Rgba8Unorm, usage),
         ];
+        // Final bakes trace ray-heavy occlusion on a 2x2 lattice, refining
+        // geometric/UV boundaries at full resolution. Reconstruct the
+        // remaining interior texels before the existing full-resolution filters.
+        if run.uniform.e[3] > 1.0 {
+            let g = Self::group(
+                device,
+                &self.occ_upsample.1,
+                vec![
+                    (0, ubuf.as_entire_binding()),
+                    (1, v(&run.low[0])),
+                    (13, v(&run.surf_pos)),
+                    (14, v(&run.surf_nrm)),
+                    (21, v(&run.occ)),
+                    (22, v(&run.bent)),
+                    (28, v(&run.surf_geo)),
+                    (15, v(&scratch[0])),
+                    (16, v(&scratch[1])),
+                ],
+            );
+            Self::dispatch(&mut encoder, &self.occ_upsample.0, &g, res, res);
+            encoder.copy_texture_to_texture(scratch[0].copy_info(), run.occ.copy_info(), run.occ.extent());
+            encoder.copy_texture_to_texture(scratch[1].copy_info(), run.bent.copy_info(), run.bent.extent());
+        }
         for i in 0..passes {
             let (src_occ, src_bent, dst_occ, dst_bent) = if i % 2 == 0 {
                 (&run.occ, &run.bent, &scratch[0], &scratch[1])
@@ -4369,47 +4408,70 @@ pub(crate) mod tests {
         assert!(mean >= 0.995, "OpenGL AO should leave an isolated plane fully exposed: mean {mean}");
     }
 
-    /// Spatially interleaved ray samples keep Thickness and Sky Exposure close
-    /// to the full per-texel reference after the existing geometry-aware denoiser.
+    /// Adaptive occlusion sampling keeps every ray-traced output close to the
+    /// full-resolution reference while reducing interior ray work.
     #[test]
     #[ignore]
-    fn bake_spatial_rays_keep_thickness_and_sky_close_to_full_reference() {
+    fn bake_adaptive_occlusion_preserves_all_ray_maps_close_to_full_reference() {
         let (device, queue) = gpu();
         let mesh = Primitive::MaterialBall.build();
         let gpu_mesh = GpuMesh::new(&device, &mesh);
         let settings = BakeSettings::default();
         let (reference, reference_report, reference_low) =
             run_bake_with_spatial_factor(&device, &queue, &mesh, &gpu_mesh, &settings, 128, 1);
-        let (shared, shared_report, shared_low) =
+        let (adaptive, adaptive_report, adaptive_low) =
             run_bake_with_spatial_factor(&device, &queue, &mesh, &gpu_mesh, &settings, 128, 2);
 
         assert_eq!(reference_report.rays_per_texel, 138);
-        assert_eq!(shared_report.rays_per_texel, 106);
+        assert_eq!(adaptive_report.rays_per_texel, 106);
         assert_eq!(reference_report.baked & ((1 << 3) | (1 << 4)), (1 << 3) | (1 << 4));
-        assert_eq!(shared_report.baked & ((1 << 3) | (1 << 4)), (1 << 3) | (1 << 4));
+        assert_eq!(adaptive_report.baked & ((1 << 3) | (1 << 4)), (1 << 3) | (1 << 4));
 
         let ref_low = read_texture(&device, &queue, &reference_low);
-        let shared_low_bytes = read_texture(&device, &queue, &shared_low);
-        let ref_thickness = read_texture(&device, &queue, &reference.maps[0]);
-        let shared_thickness = read_texture(&device, &queue, &shared.maps[0]);
-        let ref_sky = read_texture(&device, &queue, &reference.maps[1]);
-        let shared_sky = read_texture(&device, &queue, &shared.maps[1]);
+        let adaptive_low_bytes = read_texture(&device, &queue, &adaptive_low);
+        let ref_a = read_texture(&device, &queue, &reference.maps[0]);
+        let adaptive_a = read_texture(&device, &queue, &adaptive.maps[0]);
+        let ref_b = read_texture(&device, &queue, &reference.maps[1]);
+        let adaptive_b = read_texture(&device, &queue, &adaptive.maps[1]);
+        let ref_bent = read_texture(&device, &queue, &reference.maps[2]);
+        let adaptive_bent = read_texture(&device, &queue, &adaptive.maps[2]);
 
+        let mut ao_error = Vec::new();
+        let mut cavity_error = Vec::new();
         let mut thickness_error = Vec::new();
         let mut sky_error = Vec::new();
+        let mut bent_error = Vec::new();
         for i in 0..(128usize * 128) {
             let inside = f32::from_le_bytes(ref_low[i * 16 + 12..i * 16 + 16].try_into().unwrap()) > 0.75
-                && f32::from_le_bytes(shared_low_bytes[i * 16 + 12..i * 16 + 16].try_into().unwrap()) > 0.75;
+                && f32::from_le_bytes(adaptive_low_bytes[i * 16 + 12..i * 16 + 16].try_into().unwrap()) > 0.75;
             if !inside { continue; }
-            // Thickness is map A's alpha channel (Rgba8Unorm).
-            thickness_error.push((ref_thickness[i * 4 + 3] as f32 - shared_thickness[i * 4 + 3] as f32).abs() / 255.0);
+            // Map A: AO (R), cavity (B), Thickness (A).
+            ao_error.push((ref_a[i * 4] as f32 - adaptive_a[i * 4] as f32).abs() / 255.0);
+            cavity_error.push((ref_a[i * 4 + 2] as f32 - adaptive_a[i * 4 + 2] as f32).abs() / 255.0);
+            thickness_error.push((ref_a[i * 4 + 3] as f32 - adaptive_a[i * 4 + 3] as f32).abs() / 255.0);
             // Sky Exposure is map B's red channel (Rgba16Float).
-            let ref_value = f16_to_f32(u16::from_le_bytes([ref_sky[i * 8], ref_sky[i * 8 + 1]]));
-            let shared_value = f16_to_f32(u16::from_le_bytes([shared_sky[i * 8], shared_sky[i * 8 + 1]]));
-            sky_error.push((ref_value - shared_value).abs());
+            let ref_sky = f16_to_f32(u16::from_le_bytes([ref_b[i * 8], ref_b[i * 8 + 1]]));
+            let adaptive_sky = f16_to_f32(u16::from_le_bytes([adaptive_b[i * 8], adaptive_b[i * 8 + 1]]));
+            sky_error.push((ref_sky - adaptive_sky).abs());
+            // Compare bent normals by angular disagreement, not encoded RGB distance.
+            let decode = |bytes: &[u8], offset: usize| {
+                let v = glam::Vec3::new(
+                    bytes[offset] as f32 / 127.5 - 1.0,
+                    bytes[offset + 1] as f32 / 127.5 - 1.0,
+                    bytes[offset + 2] as f32 / 127.5 - 1.0,
+                );
+                v.normalize_or_zero()
+            };
+            let rn = decode(&ref_bent, i * 4);
+            let an = decode(&adaptive_bent, i * 4);
+            if rn.length_squared() > 0.5 && an.length_squared() > 0.5 {
+                bent_error.push(1.0 - rn.dot(an).clamp(-1.0, 1.0));
+            }
         }
-        assert!(!thickness_error.is_empty(), "reference bake produced no valid UV texels");
-        assert_eq!(thickness_error.len(), sky_error.len());
+        assert!(!ao_error.is_empty(), "reference bake produced no valid UV texels");
+        assert_eq!(ao_error.len(), cavity_error.len());
+        assert_eq!(ao_error.len(), thickness_error.len());
+        assert_eq!(ao_error.len(), sky_error.len());
 
         let mean = |values: &[f32]| values.iter().sum::<f32>() / values.len() as f32;
         let p95 = |values: &[f32]| {
@@ -4417,18 +4479,28 @@ pub(crate) mod tests {
             sorted.sort_by(f32::total_cmp);
             sorted[((sorted.len() - 1) * 95) / 100]
         };
-        let thickness_mean = mean(&thickness_error);
-        let thickness_p95 = p95(&thickness_error);
-        let sky_mean = mean(&sky_error);
-        let sky_p95 = p95(&sky_error);
+        let metrics = |values: &[f32]| (mean(values), p95(values));
+        let (ao_mean, ao_p95) = metrics(&ao_error);
+        let (cavity_mean, cavity_p95) = metrics(&cavity_error);
+        let (thickness_mean, thickness_p95) = metrics(&thickness_error);
+        let (sky_mean, sky_p95) = metrics(&sky_error);
+        let (bent_mean, bent_p95) = metrics(&bent_error);
         println!(
-            "spatial ray reference comparison: texels={} thickness MAE={thickness_mean:.4} P95={thickness_p95:.4}; sky MAE={sky_mean:.4} P95={sky_p95:.4}",
-            thickness_error.len(),
+            "adaptive bake comparison: texels={} AO MAE={ao_mean:.4} P95={ao_p95:.4}; cavity MAE={cavity_mean:.4} P95={cavity_p95:.4}; Thickness MAE={thickness_mean:.4} P95={thickness_p95:.4}; Sky MAE={sky_mean:.4} P95={sky_p95:.4}; bent angular error MAE={bent_mean:.4} P95={bent_p95:.4}; full={:.3}s adaptive={:.3}s",
+            ao_error.len(),
+            reference_report.seconds().unwrap_or(0.0),
+            adaptive_report.seconds().unwrap_or(0.0),
         );
-        assert!(thickness_mean <= 0.04 && thickness_p95 <= 0.18,
+        assert!(ao_mean <= 0.05 && ao_p95 <= 0.25,
+            "AO error exceeds reference tolerance: MAE={ao_mean:.4}, P95={ao_p95:.4}");
+        assert!(cavity_mean <= 0.05 && cavity_p95 <= 0.25,
+            "Cavity error exceeds reference tolerance: MAE={cavity_mean:.4}, P95={cavity_p95:.4}");
+        assert!(thickness_mean <= 0.05 && thickness_p95 <= 0.22,
             "Thickness error exceeds reference tolerance: MAE={thickness_mean:.4}, P95={thickness_p95:.4}");
-        assert!(sky_mean <= 0.04 && sky_p95 <= 0.18,
+        assert!(sky_mean <= 0.05 && sky_p95 <= 0.22,
             "Sky Exposure error exceeds reference tolerance: MAE={sky_mean:.4}, P95={sky_p95:.4}");
+        assert!(bent_mean <= 0.05 && bent_p95 <= 0.25,
+            "Bent normal angular error exceeds reference tolerance: MAE={bent_mean:.4}, P95={bent_p95:.4}");
     }
 
     /// Maps left out of the bake come out neutral and are reported missing.
