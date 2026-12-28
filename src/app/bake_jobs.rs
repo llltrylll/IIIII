@@ -548,7 +548,7 @@ impl PainterApp {
         if set == self.sets.active {
             self.preview_full_bake_started();
         }
-        let Some(res) = self.set_engine_mut(set).map(|e| e.res.min(bake::MAX_BAKE_RES)) else {
+        let Some(output_res) = self.set_engine_mut(set).map(|e| e.res.min(bake::MAX_BAKE_RES)) else {
             self.abort_bake_batch(ctx);
             return;
         };
@@ -569,8 +569,9 @@ impl PainterApp {
                 settings.id_source = *source;
             }
         }
-        let worker_settings = settings.clone();
         let id_only = self.bake_id_only;
+        let res = settings.final_bake_resolution(output_res, id_only);
+        let worker_settings = settings.clone();
         // Ordinary bakes use the whole mesh. "Recalculate shadows" follows the
         // viewport, so hidden parts stop casting onto the visible ones. The
         // job keeps that snapshot: the UV raster must match the traced scene
