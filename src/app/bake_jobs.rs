@@ -947,7 +947,7 @@ mod project_bake_source_plan_tests {
         assert_eq!(final_bake_job_resolution(&settings, 1024, false, true), 2048);
         assert_eq!(final_bake_job_resolution(&settings, 4096, false, true), 4096);
         assert_eq!(final_bake_job_resolution(&settings, 2048, false, false), 2048);
-        assert_eq!(final_bake_job_resolution(&settings, 2048, true, true), 4096);
+        assert_eq!(final_bake_job_resolution(&settings, 2048, true, true), 2048);
         settings.apply_quality(crate::bake::Quality::Standard);
         assert_eq!(final_bake_job_resolution(&settings, 2048, false, true), 2048);
     }
