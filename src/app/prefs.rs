@@ -79,6 +79,8 @@ pub struct Preferences {
     pub poly_padding: f32,
     // Baking
     pub bake_quality: Quality,
+    /// One-time migration marker for the faster default preset.
+    pub bake_quality_fast_migrated: bool,
     pub bake_match_by_name: bool,
     // Export
     pub export_folder: String,
@@ -129,7 +131,8 @@ impl Default for Preferences {
             color_history_limit: COLOR_HISTORY_DEFAULT,
             favorite_colors: [None; FAVORITE_SLOTS],
             poly_padding: 2.0,
-            bake_quality: Quality::Standard,
+            bake_quality: Quality::Fast,
+            bake_quality_fast_migrated: true,
             bake_match_by_name: true,
             export_folder: std::env::current_dir().map(|p| p.join("export").display().to_string()).unwrap_or_default(),
             export_template: "Unreal Engine (packed ORM)".into(),
@@ -225,6 +228,7 @@ impl Preferences {
             "favorite_colors": self.favorite_colors,
             "poly_padding": self.poly_padding,
             "bake_quality": self.bake_quality.name(),
+            "bake_quality_fast_migrated": self.bake_quality_fast_migrated,
             "bake_match_by_name": self.bake_match_by_name,
             "export_folder": self.export_folder,
             "export_template": self.export_template,
@@ -281,7 +285,16 @@ impl Preferences {
             color_history_limit: u("color_history_limit", d.color_history_limit as u64, COLOR_HISTORY_MIN as u64, COLOR_HISTORY_MAX as u64) as usize,
             favorite_colors: favorites_from_json(&v["favorite_colors"], &swatches_from_json(&v["swatches"])),
             poly_padding: f("poly_padding", d.poly_padding, 0.0, 16.0),
-            bake_quality: v["bake_quality"].as_str().and_then(|n| Quality::ALL.into_iter().find(|q| q.name() == n)).unwrap_or(d.bake_quality),
+            bake_quality: {
+                let saved = v["bake_quality"].as_str()
+                    .and_then(|n| Quality::ALL.into_iter().find(|q| q.name() == n));
+                match (b("bake_quality_fast_migrated", false), saved) {
+                    (false, Some(Quality::Standard)) => Quality::Fast,
+                    (_, Some(quality)) => quality,
+                    (_, None) => d.bake_quality,
+                }
+            },
+            bake_quality_fast_migrated: true,
             bake_match_by_name: b("bake_match_by_name", d.bake_match_by_name),
             export_folder: s("export_folder", &d.export_folder),
             export_template: s("export_template", &d.export_template),
@@ -597,6 +610,22 @@ impl PainterApp {
 
 #[cfg(test)]
 mod swatch_tests{
+#[test]
+fn legacy_standard_bake_preference_migrates_to_fast_only_once() {
+    let migrated = Preferences::from_json(&json!({ "bake_quality": "Standard" }));
+    assert_eq!(migrated.bake_quality, Quality::Fast);
+    assert!(migrated.bake_quality_fast_migrated);
+
+    let saved = Preferences::from_json(&migrated.to_json());
+    assert_eq!(saved.bake_quality, Quality::Fast);
+
+    let explicit_standard = Preferences::from_json(&json!({
+        "bake_quality": "Standard",
+        "bake_quality_fast_migrated": true
+    }));
+    assert_eq!(explicit_standard.bake_quality, Quality::Standard);
+}
+
 use super::*;
 #[test]fn swatches_round_trip(){let p=Preferences{swatches:vec![[255,0,0],[10,20,30]],..Preferences::default()};assert_eq!(Preferences::from_json(&p.to_json()).swatches,p.swatches);}
 #[test]fn malformed_swatches_skip(){let v=json!({"swatches":[[1,2,3],[1,2],"red",[300,0,0],null]});assert_eq!(Preferences::from_json(&v).swatches,vec![[1,2,3],[255,0,0]]);}
