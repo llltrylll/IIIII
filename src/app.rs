@@ -5567,7 +5567,7 @@ impl PainterApp {
             let resolution_note = if s.quality == Quality::Fast { "Fast: half resolution" } else { "Full resolution" };
             ui.label(
                 egui::RichText::new(format!(
-                    "≈{samples_per_output_texel:.2} ray samples per final texel · {total_samples_m:.2}M total at {}² · {resolution_note}",
+                    "≈{samples_per_output_texel:.2} interior ray samples per final texel · {total_samples_m:.2}M interior at {}² · UV boundaries refined",
                     self.engine.res
                 ))
                 .small()
