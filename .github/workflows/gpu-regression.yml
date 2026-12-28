@@ -135,6 +135,8 @@ jobs:
 
       - name: Vulkan bake - adaptive occlusion preserves ray-map reference quality
         run: "cargo test --locked --bin material_painter bake::tests::bake_adaptive_occlusion_preserves_all_ray_maps_close_to_full_reference -- --ignored --exact --nocapture --test-threads 1"
+      - name: Vulkan bake - Fast preset keeps all thirteen built-in maps
+        run: "cargo test --locked --bin material_painter bake::tests::bake_fast_quality_keeps_all_thirteen_maps_available -- --ignored --exact --nocapture --test-threads 1"
 
 
       # Keep the correctness gates focused on brush/mask GPU parity.
