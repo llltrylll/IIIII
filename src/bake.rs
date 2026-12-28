@@ -5277,7 +5277,7 @@ mod vertex_color_id_source_tests {
 
 #[cfg(test)]
 mod uv_tile_coordinate_tests {
-    use super::{uv_dilation_scissor, uv_tile_coordinates};
+    use super::{uv_dilation_scissor, uv_tile_coordinates, DILATE};
 
     #[test]
     fn schedules_only_tiles_intersecting_uv_bounds_and_dilation() {
