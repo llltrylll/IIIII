@@ -145,6 +145,22 @@ fn ambient_occlusion_only_settings(mut settings: bake::BakeSettings) -> bake::Ba
     settings
 }
 
+/// The experimental Cannon shadow pass supersamples only AO: a 2K Texture Set
+/// is traced into a 4K map while the document's painting resolution stays 2K.
+/// Full bakes and every other preset retain their configured output resolution.
+fn final_bake_job_resolution(
+    settings: &bake::BakeSettings,
+    output_res: u32,
+    id_only: bool,
+    ao_only: bool,
+) -> u32 {
+    if ao_only && settings.quality == bake::Quality::Cannon {
+        output_res.saturating_mul(2).min(bake::MAX_BAKE_RES)
+    } else {
+        settings.final_bake_resolution(output_res, id_only)
+    }
+}
+
 /// The regular bake source must remain valid for the selected projection.
 /// Vertex Colors is applied only as the ID-only job's per-set override when a
 /// high-poly source is selected; after that job, the next full bake still uses
@@ -570,7 +586,7 @@ impl PainterApp {
             }
         }
         let id_only = self.bake_id_only;
-        let res = settings.final_bake_resolution(output_res, id_only);
+        let res = final_bake_job_resolution(&settings, output_res, id_only, self.bake_ao_only);
         let worker_settings = settings.clone();
         // Ordinary bakes use the whole mesh. "Recalculate shadows" follows the
         // viewport, so hidden parts stop casting onto the visible ones. The
@@ -918,9 +934,23 @@ mod project_bake_source_plan_tests {
         ambient_occlusion_only_settings, hidden_triangles, id_only_settings, next_full_bake_id_source,
         project_bake_source_plan, queue_deferred_id_rebake, set_id_source_preferences,
         vertex_color_rebake_targets, vertex_id_rebake_already_scheduled, visible_shadow_bake_mesh,
+        final_bake_job_resolution,
     };
     use crate::bake::IdSource;
     use std::collections::VecDeque;
+
+    #[test]
+    fn cannon_ao_only_bake_supersamples_to_four_k_without_changing_document_resolution() {
+        let mut settings = crate::bake::BakeSettings::default();
+        settings.apply_quality(crate::bake::Quality::Cannon);
+        assert_eq!(final_bake_job_resolution(&settings, 2048, false, true), 4096);
+        assert_eq!(final_bake_job_resolution(&settings, 1024, false, true), 2048);
+        assert_eq!(final_bake_job_resolution(&settings, 4096, false, true), 4096);
+        assert_eq!(final_bake_job_resolution(&settings, 2048, false, false), 2048);
+        assert_eq!(final_bake_job_resolution(&settings, 2048, true, true), 4096);
+        settings.apply_quality(crate::bake::Quality::Standard);
+        assert_eq!(final_bake_job_resolution(&settings, 2048, false, true), 2048);
+    }
 
     #[test]
     fn shadow_recalculation_drops_only_hidden_geometry() {
