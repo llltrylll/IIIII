@@ -992,12 +992,16 @@ fn cs_occlusion(@builtin(global_invocation_id) gid: vec3<u32>) {
     // without crossing different parts or surface planes. A stride of 1 is
     // the full per-texel reference path used by the pixelwise GPU test.
     let spatial_stride = max(u32(u.e.w + 0.5), 1u);
-    let checkerboard_phase = (u32(c.x) + u32(c.y)) & 1u;
-    let phase = select(
-        0u,
-        select(checkerboard_phase, ((u32(c.y) & 1u) << 1u) | (u32(c.x) & 1u), spatial_stride == 4u),
-        spatial_stride > 1u,
+    // Derive the interleave phase from world position, not UV pixel address:
+    // the same surface point on opposite sides of a UV seam must receive the
+    // same ray subset. The cell is half the bake's reference world texel size.
+    let phase_cell = vec3<i32>(floor(p / max(u.g.z * 0.25, 1e-6)));
+    let phase_key = hash_u(
+        bitcast<u32>(phase_cell.x) * 73856093u ^
+        bitcast<u32>(phase_cell.y) * 19349663u ^
+        bitcast<u32>(phase_cell.z) * 83492791u ^ seed,
     );
+    let phase = phase_key % spatial_stride;
 
     // Thickness: how far rays travel through the inside of the mesh.
     let full_th_n = u32(u.b.w);
