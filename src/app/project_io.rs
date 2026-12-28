@@ -1225,7 +1225,8 @@ impl PainterApp {
         let mut bs = crate::bake::BakeSettings::default();
         let saved_quality = s(bv, "quality")
             .and_then(|name| Quality::ALL.into_iter().find(|x| format!("{x:?}") == name));
-        let migrate_legacy_standard = project_version < 7 && saved_quality == Some(Quality::Standard);
+        let migrate_legacy_default = project_version < 7
+            && saved_quality.is_none_or(|quality| quality == Quality::Standard);
         if let Some(q) = saved_quality {
             bs.quality = q;
         }
@@ -1264,9 +1265,10 @@ impl PainterApp {
             .filter_map(|(k, cv)| custom_map_from(cv, k as u32 + 1))
             .collect();
         bs.id_source = id_source(bv, "id_source", IdSource::MeshParts);
-        // Before format 7, Standard was the default preset. Migrate it to Fast
-        // once, including its ray counts; later projects retain an explicit choice.
-        if migrate_legacy_standard {
+        // Before format 7, missing/Standard quality meant the old default.
+        // Migrate it to Fast once, including ray counts; explicit High/Ultra
+        // selections and all format-7 choices remain unchanged.
+        if migrate_legacy_default {
             bs.apply_quality(Quality::Fast);
         }
         // Keep the source selected for the next bake separate from the source
