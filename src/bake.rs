@@ -540,6 +540,19 @@ impl BakeSettings {
         self.total_rays_per_texel_with_spatial_sharing(SPATIAL_RAY_SHARE_FACTOR)
     }
 
+    /// Approximate ray work per output texel for the final adaptive bake.
+    /// Projection and custom maps remain full-resolution; only the ray-traced
+    /// occlusion group is both spatially interleaved and sampled on a 2x2 grid.
+    pub fn adaptive_ray_samples_per_output_texel(&self) -> f64 {
+        let projection = if self.high_poly.is_some() { self.aa * self.aa } else { 1 };
+        let custom: u32 = self.baked_custom().iter()
+            .map(|c| self.custom_rays(c.kind) * if c.kind == CustomKind::Flow { 64 } else { 1 })
+            .sum();
+        let full_resolution = projection + custom;
+        let adaptive_occlusion = self.final_bake_rays_per_texel().saturating_sub(full_resolution);
+        full_resolution as f64 + adaptive_occlusion as f64 / (SPATIAL_RAY_SHARE_FACTOR * SPATIAL_RAY_SHARE_FACTOR) as f64
+    }
+
     pub fn total_rays_per_texel_with_spatial_sharing(&self, factor: u32) -> u32 {
         let factor = match factor { 2 | 4 => factor, _ => 1 };
         // A low-poly-only bake traces a single projection ray per texel.
@@ -3629,6 +3642,7 @@ pub(crate) mod tests {
         assert_eq!(settings.total_rays_per_texel_with_spatial_sharing(2), 106);
         assert_eq!(settings.total_rays_per_texel_with_spatial_sharing(4), 90);
         assert_eq!(settings.total_rays_per_texel_with_spatial_sharing(3), 138, "unsupported factors use the full reference path");
+        assert!((settings.adaptive_ray_samples_per_output_texel() - 27.25).abs() < 1e-6);
 
         settings.maps &= !((1 << 0) | (1 << 2));
         assert_eq!(settings.total_rays_per_texel(), 65);
@@ -4473,6 +4487,7 @@ pub(crate) mod tests {
         assert_eq!(ao_error.len(), cavity_error.len());
         assert_eq!(ao_error.len(), thickness_error.len());
         assert_eq!(ao_error.len(), sky_error.len());
+        assert!(!bent_error.is_empty(), "reference bake produced no valid bent-normal texels");
 
         let mean = |values: &[f32]| values.iter().sum::<f32>() / values.len() as f32;
         let p95 = |values: &[f32]| {
