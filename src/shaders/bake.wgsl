@@ -1027,10 +1027,13 @@ fn cs_occlusion(@builtin(global_invocation_id) gid: vec3<u32>) {
     let sample_stride = max(u32(u.e.w + 0.5), 1u);
     if (sample_stride > 1u
         && (u32(c.x) % sample_stride != 0u || u32(c.y) % sample_stride != 0u)) {
+        if (fast_mode) {
+            return;
+        }
         let sample_n = safe_normalize(textureLoad(surf_nrm, c, 0).xyz, vec3<f32>(0.0, 1.0, 0.0));
         let sample_part = textureLoad(surf_geo, c, 0).w;
         let sample_texel = max(texel_size(c, textureLoad(low_pos, c, 0).xyz), 1e-6);
-        if (fast_mode || !occlusion_needs_refine(c, sample_stride, sp, sample_n, sample_part, sample_texel)) {
+        if (!occlusion_needs_refine(c, sample_stride, sp, sample_n, sample_part, sample_texel)) {
             return;
         }
     }
