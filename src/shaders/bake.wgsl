@@ -986,24 +986,45 @@ fn cs_occlusion(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let bent_n = safe_normalize(bent, n);
 
+    // Thickness and Sky Exposure distribute their full Hammersley sample sets
+    // across neighboring texels. The existing geometry-aware denoiser combines
+    // those estimates without crossing different parts or surface planes.
+    // A factor of 1 retains the reference path (used by pixelwise GPU tests).
+    let spatial_stride = max(u32(u.e.w + 0.5), 1u);
+    let phase = select(
+        0u,
+        select(u32(c.x) & 1u, ((u32(c.y) & 1u) << 1u) | (u32(c.x) & 1u), spatial_stride == 4u),
+        spatial_stride > 1u,
+    );
+
     // Thickness: how far rays travel through the inside of the mesh.
-    let th_n = u32(u.b.w);
+    let full_th_n = u32(u.b.w);
+    let th_n = (full_th_n + spatial_stride - 1u) / spatial_stride;
     let th_d = max(u.c.x, 1e-4);
     var acc = 0.0;
+    var th_samples = 0u;
     for (var i = 0u; i < th_n; i++) {
-        let r = hammersley(i, th_n, shift_th);
+        let sample_index = i * spatial_stride + phase;
+        if (sample_index >= full_th_n) { continue; }
+        let r = hammersley(sample_index, full_th_n, shift_th);
         let d = above(cosine_dir(-n, r), -gs);
         let h = intersect(p - gs * bias, d, th_d, false);
         acc += select(th_d, h.t, h.tri != NONE);
+        th_samples += 1u;
     }
-    let thickness = select(1.0, acc / (f32(th_n) * th_d), th_n > 0u);
+    let thickness = select(1.0, acc / (f32(th_samples) * th_d), th_samples > 0u);
 
     // Sky exposure: visibility of the sky inside a cone around world up.
-    let sky_n = u32(u.c.y);
+    let full_sky_n = u32(u.c.y);
+    let sky_n = (full_sky_n + spatial_stride - 1u) / spatial_stride;
     var sky_open = 0.0;
+    var sky_samples = 0u;
     for (var i = 0u; i < sky_n; i++) {
-        let r = hammersley(i, sky_n, shift_sky);
+        let sample_index = i * spatial_stride + phase;
+        if (sample_index >= full_sky_n) { continue; }
+        let r = hammersley(sample_index, full_sky_n, shift_sky);
         let d = cone_dir(vec3<f32>(0.0, 1.0, 0.0), u.c.z, r);
+        sky_samples += 1u;
         if (dot(d, n) <= 0.0 || dot(d, gs) <= 0.0) {
             continue;
         }
@@ -1012,7 +1033,7 @@ fn cs_occlusion(@builtin(global_invocation_id) gid: vec3<u32>) {
             sky_open += 1.0;
         }
     }
-    let sky = select(1.0, sky_open / f32(sky_n), sky_n > 0u);
+    let sky = select(1.0, sky_open / f32(sky_samples), sky_samples > 0u);
 
     textureStore(occ_w, c, vec4<f32>(ao, cavity, thickness, sky));
     textureStore(bent_w, c, vec4<f32>(bent_n * 0.5 + 0.5, 1.0));
