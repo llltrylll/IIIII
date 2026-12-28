@@ -288,6 +288,10 @@ pub struct BakeSettings {
 
 /// Every built-in map (a bit per `engine::MAPS` index).
 pub const ALL_MAPS: u32 = (1 << 13) - 1;
+/// Default low-poly map set. Thickness and Sky Exposure remain opt-in because
+/// they add substantial ray cost and are mainly used by specialized masks
+/// (thin-area, dust, rain and similar effects).
+pub const DEFAULT_MAPS: u32 = ALL_MAPS & !((1 << 3) | (1 << 4));
 /// The maps a bake can leave out (the rest are cheap and always baked):
 /// ambient occlusion, curvature, cavity, thickness, sky exposure, edge and
 /// crease distance.
@@ -327,7 +331,7 @@ impl Default for BakeSettings {
             ignore_backfaces: true,
             fill_misses: true,
             cage_paint: None,
-            maps: ALL_MAPS,
+            maps: DEFAULT_MAPS,
             custom: Vec::new(),
         };
         s.apply_quality(Quality::Standard);
@@ -3550,6 +3554,13 @@ pub(crate) mod tests {
     #[test]
     fn ray_budget_includes_buried_probe_and_respects_disabled_maps() {
         let mut settings = BakeSettings::default();
+        assert_eq!(settings.maps, DEFAULT_MAPS);
+        assert!(!settings.bakes(3), "Thickness is opt-in for the low-poly default");
+        assert!(!settings.bakes(4), "Sky Exposure is opt-in for the low-poly default");
+        assert_eq!(settings.total_rays_per_texel(), 74, "default Standard bake skips both expensive maps");
+
+        // Explicitly enabling every map restores the previous full Standard budget.
+        settings.maps = ALL_MAPS;
         assert_eq!(settings.total_rays_per_texel(), 138);
 
         settings.maps &= !((1 << 0) | (1 << 2));
