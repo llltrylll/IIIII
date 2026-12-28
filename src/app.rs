@@ -346,6 +346,8 @@ enum BakeJob {
         settings: crate::bake::BakeSettings,
         id_only: bool,
         set: usize,
+        /// Exact internal resolution selected for this bake; keep it through async preparation.
+        res: u32,
         /// Visible-only snapshot of a shadow recalculation; `None` bakes the whole mesh.
         visible: Option<Arc<crate::mesh::Mesh>>,
         /// Time spent in the current preparation phase, including cache lookup.
