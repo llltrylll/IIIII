@@ -675,7 +675,8 @@ impl PainterApp {
             None => "phase=idle".to_string(),
             Some(BakeJob::Preparing { phase_started, set, settings, id_only, .. }) => {
                 let name = self.mesh.sets.get(*set).map_or("unknown", |texture_set| texture_set.name.as_str());
-                let resolution = self.set_engines().get(*set).map_or(self.engine.res, |engine| engine.res);
+                let output_res = self.set_engines().get(*set).map_or(self.engine.res, |engine| engine.res);
+                let resolution = settings.final_bake_resolution(output_res, *id_only);
                 format!(
                     "phase=preparing\ntarget_texture_set_index={}\ntarget_texture_set_name={}\nphase_elapsed_seconds={:.3}\nresolution={}\nid_only={}\nrequested_maps={:#010x}\ncustom_map_count={}\n",
                     set,
@@ -693,6 +694,9 @@ impl PainterApp {
                     run.tile_diagnostics();
                 let valid_texels = run.report.valid_texel_count();
                 let rays_per_texel = run.report.rays_per_texel;
+                let ray_samples_per_output_texel = settings.adaptive_ray_samples_per_output_texel();
+                let estimated_ray_iterations =
+                    (f64::from(valid_texels) * ray_samples_per_output_texel).round() as u64;
                 let resolution = run.resolution();
                 let dilation_scissor_area_percent = if resolution > 0 {
                     dilation_scissor_pixels as f64 * 100.0
@@ -701,7 +705,7 @@ impl PainterApp {
                     0.0
                 };
                 format!(
-                    "phase=running\ntarget_texture_set_index={}\ntarget_texture_set_name={}\nphase_elapsed_seconds={:.3}\nresolution={}\nid_only={}\nrequested_maps={:#010x}\ncustom_map_count={}\nuv_occlusion_tiles={}/{}\nuv_tile_grid_coverage_percent={:.2}\nuv_dilation_scissor_area_percent={:.2}\nuv_dilation_scissor_pixels={}\ncustom_tiles={}\ntiles_submitted={}/{}\ntiles_completed={}\nsurface_texels_counted={}\nrays_per_texel={}\nestimated_ray_iterations={}\npostprocess_full_resolution_dispatches={}\npostprocess_full_resolution_pixel_invocations_upper_bound={}\n",
+                    "phase=running\ntarget_texture_set_index={}\ntarget_texture_set_name={}\nphase_elapsed_seconds={:.3}\nresolution={}\nid_only={}\nrequested_maps={:#010x}\ncustom_map_count={}\nuv_occlusion_tiles={}/{}\nuv_tile_grid_coverage_percent={:.2}\nuv_dilation_scissor_area_percent={:.2}\nuv_dilation_scissor_pixels={}\ncustom_tiles={}\ntiles_submitted={}/{}\ntiles_completed={}\nsurface_texels_counted={}\nrays_per_texel={}\nestimated_ray_samples_per_output_texel={:.4}\nestimated_ray_iterations={}\npostprocess_full_resolution_dispatches={}\npostprocess_full_resolution_pixel_invocations_upper_bound={}\n",
                     set,
                     name,
                     phase_started.elapsed().as_secs_f64(),
@@ -720,7 +724,8 @@ impl PainterApp {
                     completed,
                     valid_texels,
                     rays_per_texel,
-                    u64::from(valid_texels) * u64::from(rays_per_texel),
+                    ray_samples_per_output_texel,
+                    estimated_ray_iterations,
                     postprocess_dispatches,
                     u64::from(run.resolution()) * u64::from(run.resolution()) * postprocess_dispatches as u64,
                 )
