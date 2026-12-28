@@ -9,6 +9,7 @@ on:
       - gpt/mt-current-brush-model-lighting-20261223
       - gpt/fix-bake-tutorial-responsive-20261225
       - gpt/keep-all-maps-spatial-ray-bake-20261227
+      - gpt/fast-bake-adaptive-occlusion-20261227
       - feat/composite-uv-diagnostics-20261118
       - perf/postfx-bind-group-cache-20261120
   workflow_dispatch:
