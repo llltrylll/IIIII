@@ -541,7 +541,7 @@ impl BakeSettings {
     }
 
     pub fn total_rays_per_texel_with_spatial_sharing(&self, factor: u32) -> u32 {
-        let factor = factor.max(1);
+        let factor = match factor { 2 | 4 => factor, _ => 1 };
         // A low-poly-only bake traces a single projection ray per texel.
         let projection = if self.high_poly.is_some() { self.aa * self.aa } else { 1 };
         // AO and cavity share one direction set and the optional buried probe.
@@ -3588,6 +3588,7 @@ pub(crate) mod tests {
         assert_eq!(settings.total_rays_per_texel(), 138);
         assert_eq!(settings.total_rays_per_texel_with_spatial_sharing(2), 106);
         assert_eq!(settings.total_rays_per_texel_with_spatial_sharing(4), 90);
+        assert_eq!(settings.total_rays_per_texel_with_spatial_sharing(3), 138, "unsupported factors use the full reference path");
 
         settings.maps &= !((1 << 0) | (1 << 2));
         assert_eq!(settings.total_rays_per_texel(), 65);
