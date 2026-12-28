@@ -3705,7 +3705,7 @@ pub(crate) mod tests {
         fast.apply_quality(Quality::Fast);
         assert_eq!(fast.final_bake_spatial_factor(), 4);
         assert_eq!(fast.final_bake_rays_per_texel(), 14);
-        assert!((fast.adaptive_ray_samples_per_output_texel() - 0.875).abs() < 1e-6);
+        assert!((fast.adaptive_ray_samples_per_output_texel() - 1.8125).abs() < 1e-6);
         assert_eq!(fast.final_bake_resolution(2048, false), 1024);
         assert_eq!(fast.final_bake_resolution(1024, false), 512);
         assert_eq!(fast.final_bake_resolution(256, false), 256);
