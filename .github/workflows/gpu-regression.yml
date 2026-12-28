@@ -132,8 +132,8 @@ jobs:
       - name: Vulkan bake - AO detects occlusion and skipped maps stay neutral
         run: "cargo test --locked --bin material_painter bake::tests::bake_skips_maps_left_out -- --ignored --exact --nocapture --test-threads 1"
 
-      - name: Vulkan bake - spatially shared Thickness and Sky Exposure match reference
-        run: "cargo test --locked --bin material_painter bake::tests::bake_spatial_rays_keep_thickness_and_sky_close_to_full_reference -- --ignored --exact --nocapture --test-threads 1"
+      - name: Vulkan bake - adaptive occlusion preserves ray-map reference quality
+        run: "cargo test --locked --bin material_painter bake::tests::bake_adaptive_occlusion_preserves_all_ray_maps_close_to_full_reference -- --ignored --exact --nocapture --test-threads 1"
 
 
       # Keep the correctness gates focused on brush/mask GPU parity.
