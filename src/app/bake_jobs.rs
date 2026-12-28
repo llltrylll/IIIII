@@ -154,7 +154,7 @@ fn final_bake_job_resolution(
     id_only: bool,
     ao_only: bool,
 ) -> u32 {
-    if ao_only && settings.quality == bake::Quality::Cannon {
+    if ao_only && !id_only && settings.quality == bake::Quality::Cannon {
         output_res.saturating_mul(2).min(bake::MAX_BAKE_RES)
     } else {
         settings.final_bake_resolution(output_res, id_only)
