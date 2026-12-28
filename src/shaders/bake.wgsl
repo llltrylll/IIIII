@@ -1021,6 +1021,11 @@ fn cs_occlusion(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let sp = textureLoad(surf_pos, c, 0);
+    if (sp.w < 0.0) {
+        textureStore(occ_w, c, vec4<f32>(1.0));
+        textureStore(bent_w, c, vec4<f32>(0.5, 1.0, 0.5, 1.0));
+        return;
+    }
     let flags = u32(u.g.w + 0.5);
     let fast_mode = (flags & 16u) != 0u;
     let sample_stride = max(u32(u.e.w + 0.5), 1u);
@@ -1035,11 +1040,6 @@ fn cs_occlusion(@builtin(global_invocation_id) gid: vec3<u32>) {
             textureStore(bent_w, c, vec4<f32>(0.5, 1.0, 0.5, 0.0));
             return;
         }
-    }
-    if (sp.w < 0.0) {
-        textureStore(occ_w, c, vec4<f32>(1.0));
-        textureStore(bent_w, c, vec4<f32>(0.5, 1.0, 0.5, 1.0));
-        return;
     }
     let p = sp.xyz;
     let n = safe_normalize(textureLoad(surf_nrm, c, 0).xyz, vec3<f32>(0.0, 1.0, 0.0));
