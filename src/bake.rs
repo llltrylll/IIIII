@@ -1364,15 +1364,15 @@ fn group_draws(indices: &[u32], tris: std::ops::Range<usize>, group: impl Fn(usi
 /// Builds the bake source on a worker thread: loads the high poly if any,
 /// builds the BVH, finds mesh parts and assigns IDs.
 /// Returns only the tile origins that can intersect a raster triangle or its
-/// DILATE-pixel padding. Bounds are expanded before tile quantization, so every
+/// dilation padding. Bounds are expanded before tile quantization, so every
 /// texel the UV raster/dilation passes can produce remains scheduled.
-fn uv_tile_coordinates(uv_bounds: &[[f32; 4]], res: u32, tile_size: u32) -> Vec<[u32; 2]> {
+fn uv_tile_coordinates(uv_bounds: &[[f32; 4]], res: u32, tile_size: u32, dilation_steps: u32) -> Vec<[u32; 2]> {
     if res == 0 || tile_size == 0 {
         return Vec::new();
     }
     let tiles_per_axis = res.div_ceil(tile_size);
     let mut occupied = vec![false; (tiles_per_axis as usize).saturating_mul(tiles_per_axis as usize)];
-    let padding = DILATE as i64 + 1;
+    let padding = dilation_steps as i64 + 1;
     let edge = res as i64;
 
     for &[min_u, min_v, max_u, max_v] in uv_bounds {
@@ -2978,9 +2978,10 @@ impl GpuBaker {
         } = uploads;
         let res = res.min(MAX_BAKE_RES);
         let dilate_tile_size = if self.is_gl { GL_TILE } else { TILE };
-        // Every rasterizable UV face and all 16 pixels of dilation padding are
-        // conservatively covered. Empty tiles need no fragment shading.
-        let uv_tiles = uv_tile_coordinates(&scene.uv_bounds, res, dilate_tile_size);
+        // Fast runs at half the output resolution, so half as many dilation
+        // steps preserve the same padding in final output pixels.
+        let dilate_steps = if settings.quality == Quality::Fast { DILATE / 2 } else { DILATE };
+        let uv_tiles = uv_tile_coordinates(&scene.uv_bounds, res, dilate_tile_size, dilate_steps);
         let uv_dilation_scissor = uv_dilation_scissor(&uv_tiles, res, dilate_tile_size);
         let full_grid_tiles = (res.div_ceil(dilate_tile_size) as usize).pow(2);
         let storage_usage = wgpu::TextureUsages::TEXTURE_BINDING
@@ -3027,8 +3028,8 @@ impl GpuBaker {
             |src: &[Tex; 3]| Self::group(device, &self.dilate_bgl, vec![(0, v(&src[0])), (1, v(&src[1])), (2, v(&src[2]))]);
         let forward = dilate_group(&low);
         let backward = dilate_group(&tmp);
-        for i in 0..DILATE {
-            // DILATE is even, so the result ends up back in `low`.
+        for i in 0..dilate_steps {
+            // The step count is even, so the result ends up back in `low`.
             let (group, dst) = if i % 2 == 0 { (&forward, &tmp) } else { (&backward, &low) };
             let clear = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
             let att: Vec<_> = dst.iter().map(|t| gpu::color_attachment(&t.view, clear)).collect();
@@ -3055,7 +3056,7 @@ impl GpuBaker {
             }
             let forward = dilate_group(&set);
             let backward = dilate_group(&tmp);
-            for i in 0..DILATE {
+            for i in 0..dilate_steps {
                 let (group, dst) = if i % 2 == 0 { (&forward, &tmp) } else { (&backward, &set) };
                 let clear = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
                 let att: Vec<_> = dst.iter().map(|t| gpu::color_attachment(&t.view, clear)).collect();
@@ -5280,7 +5281,7 @@ mod uv_tile_coordinate_tests {
 
     #[test]
     fn schedules_only_tiles_intersecting_uv_bounds_and_dilation() {
-        let tiles = uv_tile_coordinates(&[[0.25, 0.25, 0.26, 0.26]], 1024, 128);
+        let tiles = uv_tile_coordinates(&[[0.25, 0.25, 0.26, 0.26]], 1024, 128, DILATE);
         assert_eq!(tiles, vec![[128, 128], [256, 128], [128, 256], [256, 256]]);
         assert!(!tiles.contains(&[0, 0]));
         assert!(!tiles.contains(&[384, 384]));
@@ -5288,21 +5289,31 @@ mod uv_tile_coordinate_tests {
 
     #[test]
     fn clips_uv_bounds_outside_the_texture_without_wrapping() {
-        let tiles = uv_tile_coordinates(&[[-0.5, -0.5, -0.4, -0.4]], 1024, 128);
+        let tiles = uv_tile_coordinates(&[[-0.5, -0.5, -0.4, -0.4]], 1024, 128, DILATE);
         assert!(tiles.is_empty());
     }
 
     #[test]
     fn empty_or_non_finite_uv_bounds_schedule_no_tiles() {
-        assert!(uv_tile_coordinates(&[], 2048, 128).is_empty());
-        assert!(uv_tile_coordinates(&[[f32::NAN, 0.0, 1.0, 1.0]], 2048, 128).is_empty());
-        assert!(uv_tile_coordinates(&[[0.0, 0.0, 1.0, 1.0]], 0, 128).is_empty());
+        assert!(uv_tile_coordinates(&[], 2048, 128, DILATE).is_empty());
+        assert!(uv_tile_coordinates(&[[f32::NAN, 0.0, 1.0, 1.0]], 2048, 128, DILATE).is_empty());
+        assert!(uv_tile_coordinates(&[[0.0, 0.0, 1.0, 1.0]], 0, 128, DILATE).is_empty());
     }
 
     #[test]
     fn uv_bounds_cover_the_texture_when_islands_reach_both_edges() {
-        let tiles = uv_tile_coordinates(&[[0.0, 0.0, 1.0, 1.0]], 256, 128);
+        let tiles = uv_tile_coordinates(&[[0.0, 0.0, 1.0, 1.0]], 256, 128, DILATE);
         assert_eq!(tiles, vec![[0, 0], [128, 0], [0, 128], [128, 128]]);
+    }
+
+    #[test]
+    fn fast_half_resolution_uses_half_the_uv_dilation_padding() {
+        let uv = [[143.0 / 1024.0, 143.0 / 1024.0, 143.0 / 1024.0, 143.0 / 1024.0]];
+        let full = uv_tile_coordinates(&uv, 1024, 128, DILATE);
+        let fast = uv_tile_coordinates(&uv, 1024, 128, DILATE / 2);
+        assert!(full.contains(&[0, 0]));
+        assert!(full.contains(&[128, 128]));
+        assert_eq!(fast, vec![[128, 128]]);
     }
 
     #[test]
