@@ -2523,6 +2523,7 @@ impl GpuBaker {
                     "textureLoad(low_pos, clamp(c - dir, vec2<i32>(0), vec2<i32>(r)), 0)",
                     "bitcast<vec4<f32>>(textureLoad(low_pos, clamp(c - dir, vec2<i32>(0), vec2<i32>(r)), 0))",
                 ),
+                ("textureLoad(low_pos, center, 0)", "bitcast<vec4<f32>>(textureLoad(low_pos, center, 0))"),
                 ("textureLoad(low_pos, q, 0)", "bitcast<vec4<f32>>(textureLoad(low_pos, q, 0))"),
                 ("textureLoad(low_pos, c, 0)", "bitcast<vec4<f32>>(textureLoad(low_pos, c, 0))"),
                 ("textureLoad(low_tan, q, 0)", "bitcast<vec4<f32>>(textureLoad(low_tan, q, 0))"),
