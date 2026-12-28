@@ -5558,9 +5558,9 @@ impl PainterApp {
             labeled(ui, "Sky rays", |ui| ui.add(egui::Slider::new(&mut s.sky_rays, 0..=256)));
             ui.label(
                 egui::RichText::new(format!(
-                    "up to {} effective rays per texel · {:.0}M final-bake ray budget at {}²",
-                    s.final_bake_rays_per_texel(),
-                    s.final_bake_rays_per_texel() as f64 * (self.engine.res as f64).powi(2) / 1e6,
+                    "≈{:.1} interior ray samples per output texel · {:.0}M interior samples at {}²; boundaries refined",
+                    s.final_bake_rays_per_texel() as f64 / 4.0,
+                    s.final_bake_rays_per_texel() as f64 / 4.0 * (self.engine.res as f64).powi(2) / 1e6,
                     self.engine.res
                 ))
                 .small()
