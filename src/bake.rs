@@ -4596,6 +4596,9 @@ pub(crate) mod tests {
         let gpu_mesh = GpuMesh::new(&device, &mesh);
         let mut settings = BakeSettings::default();
         settings.apply_quality(Quality::Fast);
+        // Use a longer ray reach so the test mesh produces a measurable
+        // Thickness signal instead of saturating at the neutral value.
+        settings.thickness_distance = 2.0;
 
         let factor = settings.final_bake_spatial_factor();
         let (baked, report, _) =
