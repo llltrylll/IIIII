@@ -5549,7 +5549,7 @@ impl PainterApp {
             section(ui, "Quality");
             if s.quality == Quality::Cannon {
                 ui.label(
-                    egui::RichText::new("Experimental shadow recalculation: AO is rendered at 2× the Texture Set resolution, up to 4096². This uses substantially more GPU memory.")
+                    egui::RichText::new("Experimental 2K bake: each output texel receives its own ray set; spatial ray sharing is disabled.")
                         .small()
                         .color(theme::TEXT_DIM),
                 );
