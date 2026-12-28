@@ -676,7 +676,7 @@ impl PainterApp {
             Some(BakeJob::Preparing { phase_started, set, settings, id_only, .. }) => {
                 let name = self.mesh.sets.get(*set).map_or("unknown", |texture_set| texture_set.name.as_str());
                 let output_res = self.set_engines().get(*set).map_or(self.engine.res, |engine| engine.res);
-                let resolution = settings.final_bake_resolution(output_res, *id_only);
+                let resolution = settings.final_bake_resolution(output_res.min(crate::bake::MAX_BAKE_RES), *id_only);
                 format!(
                     "phase=preparing\ntarget_texture_set_index={}\ntarget_texture_set_name={}\nphase_elapsed_seconds={:.3}\nresolution={}\nid_only={}\nrequested_maps={:#010x}\ncustom_map_count={}\n",
                     set,
