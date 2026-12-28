@@ -2350,22 +2350,26 @@ const TILE: u32 = 256;
 /// follows the measured frame time, and they are encoded into one queue
 /// submission to reduce WGL/driver overhead.
 const GL_TILE: u32 = 64;
-const GL_MIN_TILES: usize = 2;
-const GL_START_TILES: usize = 4;
-const GL_MAX_TILES: usize = 32;
+const GL_MIN_TILES: usize = 4;
+const GL_START_TILES: usize = 8;
+const GL_MAX_TILES: usize = 48;
 const CUSTOM_TILE: u32 = 128;
 const GL_CUSTOM_TILE: u32 = 64;
 const MAX_IN_FLIGHT: usize = 3;
 const DILATE: u32 = 16;
 
-/// OpenGL shares the integrated GPU with the viewport: the tiles the next frame
-/// may submit, from how long the last one took. Aims at about 30 frames a
-/// second while baking, without leaving a fast GPU idle.
+/// OpenGL shares the integrated GPU with the viewport. The previous 40 ms
+/// back-off collapsed the queue to two 64² tiles on mid-range integrated GPUs
+/// (including a measured ~67 ms frame), multiplying total bake latency. Keep a
+/// useful queue through moderate frame times and back off only on sustained
+/// slow frames; the small tile size still bounds each individual dispatch.
 fn gl_tile_budget(budget: usize, frame: std::time::Duration) -> usize {
-    if frame > std::time::Duration::from_millis(40) {
+    if frame > std::time::Duration::from_millis(120) {
         (budget - budget.div_ceil(4)).max(GL_MIN_TILES)
-    } else if frame < std::time::Duration::from_millis(36) {
-        (budget + 1).min(GL_MAX_TILES)
+    } else if frame > std::time::Duration::from_millis(80) {
+        (budget - budget.div_ceil(8)).max(GL_MIN_TILES)
+    } else if frame < std::time::Duration::from_millis(40) {
+        (budget + 2).min(GL_MAX_TILES)
     } else {
         budget
     }
@@ -3555,11 +3559,14 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn gl_tile_budget_follows_the_frame_time() {
+    fn gl_tile_budget_prioritizes_throughput_without_ignoring_stalls() {
         let ms = std::time::Duration::from_millis;
-        assert_eq!(gl_tile_budget(4, ms(16)), 5);
-        assert_eq!(gl_tile_budget(4, ms(38)), 4);
-        assert_eq!(gl_tile_budget(8, ms(76)), 6);
+        assert_eq!(gl_tile_budget(8, ms(16)), 10);
+        assert_eq!(gl_tile_budget(8, ms(38)), 10);
+        // A ~67 ms frame must not collapse the queue as the old 40 ms rule did.
+        assert_eq!(gl_tile_budget(8, ms(67)), 8);
+        assert_eq!(gl_tile_budget(8, ms(100)), 7);
+        assert_eq!(gl_tile_budget(8, ms(160)), 6);
         assert_eq!(gl_tile_budget(GL_MIN_TILES, ms(200)), GL_MIN_TILES);
         assert_eq!(gl_tile_budget(GL_MAX_TILES, ms(16)), GL_MAX_TILES);
     }
