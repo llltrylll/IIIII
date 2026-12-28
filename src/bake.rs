@@ -226,7 +226,7 @@ impl Quality {
             Quality::Standard => "Standard",
             Quality::High => "High",
             Quality::Ultra => "Ultra (final)",
-            Quality::Cannon => "Cannon (full-density rays · experimental)",
+            Quality::Cannon => "Cannon (4K AO · experimental)",
         }
     }
 }
