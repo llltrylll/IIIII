@@ -39,6 +39,44 @@ fn project_bake_source_plan(
 
 use super::*;
 
+/// Triangles the viewport currently hides, through their Texture Set or their
+/// imported object.
+fn hidden_triangles(mesh: &crate::mesh::Mesh, hidden_sets: &[bool], hidden_objects: &[bool]) -> Vec<bool> {
+    let triangle_count = mesh.indices.len() / 3;
+    let mut hidden = vec![false; triangle_count];
+    for (set_index, set) in mesh.sets.iter().enumerate() {
+        if hidden_sets.get(set_index).copied().unwrap_or(false) {
+            for triangle in set.tris.clone() {
+                if let Some(flag) = hidden.get_mut(triangle as usize) {
+                    *flag = true;
+                }
+            }
+        }
+    }
+    if mesh.tri_object.len() == triangle_count {
+        for (flag, object) in hidden.iter_mut().zip(&mesh.tri_object) {
+            *flag |= hidden_objects.get(*object as usize).copied().unwrap_or(false);
+        }
+    }
+    hidden
+}
+
+/// The geometry "Recalculate shadows" bakes: what the viewport shows. Hidden
+/// triangles neither receive nor cast shadows. They are collapsed to a point
+/// instead of removed, so triangle and Texture Set ranges stay valid. `None`
+/// when nothing is hidden: the full bake's geometry applies as it is.
+fn visible_shadow_bake_mesh(source: &crate::mesh::Mesh, hidden: &[bool]) -> Option<crate::mesh::Mesh> {
+    if !hidden.contains(&true) {
+        return None;
+    }
+    let mut mesh = source.clone();
+    for (corners, _) in mesh.indices.chunks_exact_mut(3).zip(hidden).filter(|(_, hidden)| **hidden) {
+        corners[1] = corners[0];
+        corners[2] = corners[0];
+    }
+    Some(mesh)
+}
+
 /// Counts triangles in one Texture Set whose UV triangle has no usable area.
 /// Such faces cannot generate texels in the bake's UV raster pass.
 pub(super) fn degenerate_uv_triangles(mesh: &crate::mesh::Mesh, set: usize) -> (usize, usize) {
@@ -241,6 +279,14 @@ impl PainterApp {
         }
         if !self.engine.has_bake {
             self.status = "Run a full mesh-map bake once before recalculating Ambient Occlusion.".into();
+            return;
+        }
+
+        let hidden = hidden_triangles(&self.mesh, &self.sets.hidden, &self.hidden_objects);
+        let nothing_visible = self.mesh.sets.get(self.sets.active)
+            .is_some_and(|set| set.tris.clone().all(|t| hidden.get(t as usize).copied().unwrap_or(false)));
+        if nothing_visible {
+            self.status = "Show the active Texture Set before recalculating its shadows.".into();
             return;
         }
 
@@ -525,12 +571,17 @@ impl PainterApp {
         }
         let worker_settings = settings.clone();
         let id_only = self.bake_id_only;
-        // An ordinary full bake with the same mesh/settings already contains
-        // the exact AO result this operation needs. Reuse that cache first.
-        let full_bake_cache_settings = self.bake_ao_only.then(|| self.bake_settings.clone());
-        // Use the same complete geometry snapshot as an ordinary bake. Viewport
-        // visibility is a display choice, not a change to the baked occluders.
-        let mesh = Arc::clone(&self.mesh);
+        // Ordinary bakes use the whole mesh. "Recalculate shadows" follows the
+        // viewport, so hidden parts stop casting onto the visible ones. The
+        // job keeps that snapshot: the UV raster must match the traced scene
+        // even if visibility changes while it prepares.
+        let visible = self.bake_ao_only
+            .then(|| hidden_triangles(&self.mesh, &self.sets.hidden, &self.hidden_objects))
+            .and_then(|hidden| visible_shadow_bake_mesh(&self.mesh, &hidden))
+            .map(Arc::new);
+        // With nothing hidden, the full bake already holds this exact AO.
+        let full_bake_cache_settings = (self.bake_ao_only && visible.is_none()).then(|| self.bake_settings.clone());
+        let mesh = visible.clone().unwrap_or_else(|| Arc::clone(&self.mesh));
         let (tx, rx) = mpsc::channel();
         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
@@ -566,6 +617,7 @@ impl PainterApp {
             settings,
             id_only,
             set,
+            visible,
             phase_started: Instant::now(),
         });
         self.status = if self.bake_ao_only {
@@ -684,7 +736,7 @@ impl PainterApp {
         // clear a whole batch without overlapping borrows of PainterApp.
         let Some(job) = self.bake_job.take() else { return };
         match job {
-            BakeJob::Preparing { rx, cancel, settings, id_only, set, phase_started } => match rx.try_recv() {
+            BakeJob::Preparing { rx, cancel, settings, id_only, set, visible, phase_started } => match rx.try_recv() {
                 Ok(Ok(Prepared::Cached(entry))) => {
                     let uploaded = {
                         let rs = &self.rs;
@@ -698,8 +750,10 @@ impl PainterApp {
                     };
                     match uploaded {
                         Ok((maps, report)) => {
-                            let message = if self.bake_ao_only {
-                                format!("Loaded cached Ambient Occlusion shadow map ({}², from {}).", report.resolution, report.source)
+                            let message = if self.bake_ao_only && visible.is_none() {
+                                "Shadows restored from the full bake: nothing is hidden, so there is nothing else to remove.".to_owned()
+                            } else if self.bake_ao_only {
+                                format!("Loaded cached shadows for the visible geometry ({}², from {}).", report.resolution, report.source)
                             } else {
                                 format!(
                                     "Loaded {} cached mesh maps ({}², from {}).",
@@ -724,12 +778,15 @@ impl PainterApp {
                 }
                 Ok(Ok(Prepared::Scene(mut scene, key))) => {
                     let res = self.set_engines().get(set).map_or(self.engine.res, |e| e.res);
+                    // Hidden triangles must not be rasterized into the UV maps either.
+                    let visible_gpu_mesh = visible.as_ref().map(|mesh| GpuMesh::new(&self.rs.device, mesh));
                     let started = {
                         let (baker, rs) = (
                             self.baker.as_ref().expect("a bake job initializes the GPU baker"),
                             &self.rs,
                         );
-                        out_of_memory_guard(&rs.device, || baker.start_owned(&rs.device, &rs.queue, &self.gpu_mesh, &mut scene, &settings, res))
+                        let gpu_mesh = visible_gpu_mesh.as_ref().unwrap_or(&self.gpu_mesh);
+                        out_of_memory_guard(&rs.device, || baker.start_owned(&rs.device, &rs.queue, gpu_mesh, &mut scene, &settings, res))
                     };
                     match started {
                         Ok(run) => {
@@ -762,6 +819,7 @@ impl PainterApp {
                         settings,
                         id_only,
                         set,
+                        visible,
                         phase_started,
                     });
                 }
@@ -827,7 +885,7 @@ impl PainterApp {
                             self.status = if id_only {
                                 "Baked the ID map from the vertex colors.".into()
                             } else if ao_only {
-                                "Rebaked the Ambient Occlusion shadow map; other mesh maps were preserved.".into()
+                                "Recalculated shadows from the visible geometry; other mesh maps were preserved.".into()
                             } else {
                                 message
                             };
@@ -855,12 +913,33 @@ impl PainterApp {
 #[cfg(test)]
 mod project_bake_source_plan_tests {
     use super::{
-        ambient_occlusion_only_settings, id_only_settings, next_full_bake_id_source,
+        ambient_occlusion_only_settings, hidden_triangles, id_only_settings, next_full_bake_id_source,
         project_bake_source_plan, queue_deferred_id_rebake, set_id_source_preferences,
-        vertex_color_rebake_targets, vertex_id_rebake_already_scheduled,
+        vertex_color_rebake_targets, vertex_id_rebake_already_scheduled, visible_shadow_bake_mesh,
     };
     use crate::bake::IdSource;
     use std::collections::VecDeque;
+
+    #[test]
+    fn shadow_recalculation_drops_only_hidden_geometry() {
+        let mesh = crate::mesh::Primitive::Plane.build();
+        let triangles = mesh.indices.len() / 3;
+        let nothing = hidden_triangles(&mesh, &[], &[]);
+        assert!(visible_shadow_bake_mesh(&mesh, &nothing).is_none(), "nothing hidden: reuse the full bake");
+
+        let mut hidden = nothing;
+        hidden[1] = true;
+        let visible = visible_shadow_bake_mesh(&mesh, &hidden).expect("something is hidden");
+        assert_eq!(visible.indices.len(), mesh.indices.len(), "triangle ranges stay valid");
+        for t in 0..triangles {
+            let corners = &visible.indices[t * 3..t * 3 + 3];
+            if t == 1 {
+                assert!(corners.iter().all(|&c| c == mesh.indices[3]));
+            } else {
+                assert_eq!(corners, &mesh.indices[t * 3..t * 3 + 3]);
+            }
+        }
+    }
 
     #[test]
     fn ao_only_bake_preserves_the_normal_bakes_cavity_ray_mode() {

@@ -346,6 +346,8 @@ enum BakeJob {
         settings: crate::bake::BakeSettings,
         id_only: bool,
         set: usize,
+        /// Visible-only snapshot of a shadow recalculation; `None` bakes the whole mesh.
+        visible: Option<Arc<crate::mesh::Mesh>>,
         /// Time spent in the current preparation phase, including cache lookup.
         phase_started: Instant,
     },
