@@ -206,6 +206,8 @@ impl CustomMap {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Quality {
+    /// Fast final bake: half-resolution maps and a deliberately small ray budget.
+    Fast,
     Draft,
     Standard,
     High,
@@ -213,9 +215,10 @@ pub enum Quality {
 }
 
 impl Quality {
-    pub const ALL: [Quality; 4] = [Quality::Draft, Quality::Standard, Quality::High, Quality::Ultra];
+    pub const ALL: [Quality; 5] = [Quality::Fast, Quality::Draft, Quality::Standard, Quality::High, Quality::Ultra];
     pub fn name(self) -> &'static str {
         match self {
+            Quality::Fast => "Fast (half resolution)",
             Quality::Draft => "Draft (fast preview)",
             Quality::Standard => "Standard",
             Quality::High => "High",
@@ -492,6 +495,7 @@ impl BakeSettings {
     pub fn apply_quality(&mut self, q: Quality) {
         self.quality = q;
         let (aa, ao, th, sky) = match q {
+            Quality::Fast => (1, 8, 4, 4),
             Quality::Draft => (1, 16, 8, 8),
             Quality::Standard => (2, 64, 32, 32),
             Quality::High => (3, 160, 64, 64),
@@ -501,6 +505,27 @@ impl BakeSettings {
         self.ao_rays = ao;
         self.thickness_rays = th;
         self.sky_rays = sky;
+    }
+
+    /// Fast mode computes at half the Texture Set resolution and relies on
+    /// Engine::set_maps to upscale the packed maps (ID uses nearest sampling).
+    /// ID-only rebakes stay full-resolution so categorical boundaries are not softened.
+    pub fn final_bake_resolution(&self, output_res: u32, id_only: bool) -> u32 {
+        if self.quality == Quality::Fast && !id_only {
+            (output_res / 2).max(256)
+        } else {
+            output_res
+        }
+    }
+
+    /// Fast mode deliberately uses a wider spatial stride; the final upsample
+    /// keeps samples surface-aware but does not ray-refine every boundary texel.
+    pub fn final_bake_spatial_factor(&self) -> u32 {
+        if self.quality == Quality::Fast { 4 } else { SPATIAL_RAY_SHARE_FACTOR }
+    }
+
+    fn buried_probe_rays(&self) -> u32 {
+        if self.quality == Quality::Fast { 3 } else { BURIED_TEST_RAYS_PER_TEXEL }
     }
 
     /// Edge search distance for a mesh. Auto uses a tenth of the mesh's
@@ -537,7 +562,7 @@ impl BakeSettings {
     /// their samples across neighboring texels. Across each share group the
     /// original full Hammersley set is still represented.
     pub fn final_bake_rays_per_texel(&self) -> u32 {
-        self.total_rays_per_texel_with_spatial_sharing(SPATIAL_RAY_SHARE_FACTOR)
+        self.total_rays_per_texel_with_spatial_sharing(self.final_bake_spatial_factor())
     }
 
     /// Approximate ray work per output texel for the final adaptive bake.
@@ -550,7 +575,8 @@ impl BakeSettings {
             .sum();
         let full_resolution = projection + custom;
         let adaptive_occlusion = self.final_bake_rays_per_texel().saturating_sub(full_resolution);
-        full_resolution as f64 + adaptive_occlusion as f64 / (SPATIAL_RAY_SHARE_FACTOR * SPATIAL_RAY_SHARE_FACTOR) as f64
+        let factor = self.final_bake_spatial_factor() as f64;
+        full_resolution as f64 + adaptive_occlusion as f64 / (factor * factor)
     }
 
     pub fn total_rays_per_texel_with_spatial_sharing(&self, factor: u32) -> u32 {
@@ -559,7 +585,7 @@ impl BakeSettings {
         let projection = if self.high_poly.is_some() { self.aa * self.aa } else { 1 };
         // AO and cavity share one direction set and the optional buried probe.
         let ao_cavity = if self.bakes(0) || self.bakes(2) {
-            self.ao_rays + BURIED_TEST_RAYS_PER_TEXEL
+            self.ao_rays + self.buried_probe_rays()
         } else {
             0
         };
@@ -1403,7 +1429,10 @@ fn uv_dilation_scissor(tiles: &[[u32; 2]], res: u32, tile_size: u32) -> Option<[
 
 /// A-trous denoise passes for an AO ray count: 4 at Draft (16 rays) down to
 /// 1 at Ultra (384), keeping the leftover noise about the same.
-fn denoise_passes(ao_rays: u32) -> u32 {
+fn denoise_passes(ao_rays: u32, fast_mode: bool) -> u32 {
+    if fast_mode {
+        return 1;
+    }
     match ao_rays {
         0..=32 => 4,
         33..=96 => 3,
@@ -2912,7 +2941,7 @@ impl GpuBaker {
         settings: &BakeSettings,
         res: u32,
     ) -> BakeRun {
-        self.start_owned_with_spatial_factor(device, queue, mesh, scene, settings, res, SPATIAL_RAY_SHARE_FACTOR)
+        self.start_owned_with_spatial_factor(device, queue, mesh, scene, settings, res, settings.final_bake_spatial_factor())
     }
 
     fn start_owned_with_spatial_factor(
@@ -3060,7 +3089,11 @@ impl GpuBaker {
                 height_range(s.front, s.rear * if s.builds_cage() { scene.cage_reach / s.front.max(1e-6) } else { 1.0 }, cage.is_some().then_some(scene.cage_reach)),
                 s.baked_maps() as f32,
                 2.0 * scene.uv_scale / res as f32,
-                (u32::from(s.builds_cage()) | u32::from(s.ignore_backfaces) << 1 | u32::from(s.fill_misses) << 2 | s.ao_only_cutoff_flag()) as f32,
+                (u32::from(s.builds_cage())
+                    | u32::from(s.ignore_backfaces) << 1
+                    | u32::from(s.fill_misses) << 2
+                    | s.ao_only_cutoff_flag()
+                    | u32::from(s.quality == Quality::Fast) << 4) as f32,
             ],
             cust: [[0.0; 4]; CUSTOM_PER_TEXTURE * 3],
         };
@@ -3168,16 +3201,23 @@ impl GpuBaker {
         let custom_tile = if self.is_gl { GL_CUSTOM_TILE } else { CUSTOM_TILE };
         let custom_count = custom.len();
         let custom_tiles = custom_count * (res.div_ceil(custom_tile) as usize).pow(2);
-        let mut postprocess_full_frame_dispatches = 1 + denoise_passes(
-            if settings.bakes(0) || settings.bakes(2) { settings.ao_rays } else { 0 }
-        ) as usize + 6 + custom_count * 4;
+        let fast_mode = settings.quality == Quality::Fast;
+        let denoise_count = denoise_passes(
+            if settings.bakes(0) || settings.bakes(2) { settings.ao_rays } else { 0 },
+            fast_mode,
+        ) as usize;
+        let occ_smooth_count = if fast_mode { 2 } else { 6 };
+        let curv_smooth_count = if fast_mode { 0 } else { 2 };
+        let custom_smooth_count = if fast_mode { 2 } else { 4 };
+        let mut postprocess_full_frame_dispatches =
+            1 + denoise_count + occ_smooth_count + custom_count * custom_smooth_count;
         if settings.baked_maps() & 0b110_0010 != 0 {
             let mut step = res.next_power_of_two() / 2;
             while step >= 1 {
                 postprocess_full_frame_dispatches += 1;
                 step /= 2;
             }
-            postprocess_full_frame_dispatches += 1 + 2 + 1 + 1;
+            postprocess_full_frame_dispatches += 1 + curv_smooth_count + 1 + 1;
         }
         for g in 0..custom_count as u32 {
             for y in (0..res).step_by(custom_tile as usize) {
@@ -3338,6 +3378,7 @@ impl GpuBaker {
         let edges = Tex::new_without_srgb_view(device, "edge distance", res, res, F::Rgba16Float, usage);
         // Curvature seeds the edge search, so the three are baked together.
         let baked = run.uniform.g[1] as u32;
+        let fast_mode = (run.uniform.g[3] as u32 & 16) != 0;
         if baked & 0b110_0010 != 0 {
         let g = Self::group(
             device,
@@ -3355,7 +3396,11 @@ impl GpuBaker {
         // Triangle-scale smoothing (see `cs_curv_smooth`), before edges are
         // seeded from it. An even pass count ends back in `curv`.
         let curv_scratch = Tex::new_without_srgb_view(device, "curvature 2", res, res, F::Rgba16Float, usage);
-        Self::smooth_passes(device, &mut encoder, &self.curv_smooth, run, &[(&curv, &curv_scratch, 18, 17)], 2);
+        Self::smooth_passes(
+            device, &mut encoder, &self.curv_smooth, run,
+            &[(&curv, &curv_scratch, 18, 17)],
+            if fast_mode { 0 } else { 2 },
+        );
         let g = Self::group(
             device,
             &self.jfa_init.1,
@@ -3411,7 +3456,8 @@ impl GpuBaker {
         // detail. Noise falls as 1/sqrt(rays), so more rays need fewer, and
         // narrower, passes: each one blurs flat areas a little more and
         // softens contact shadows and cavity.
-        let passes = denoise_passes(run.uniform.b[0] as u32);
+        let fast_mode = (run.uniform.g[3] as u32 & 16) != 0;
+        let passes = denoise_passes(run.uniform.b[0] as u32, fast_mode);
         let scratch = [
             Tex::new_without_srgb_view(device, "occlusion 2", res, res, F::Rgba8Unorm, usage),
             Tex::new_without_srgb_view(device, "bent normal 2", res, res, F::Rgba8Unorm, usage),
@@ -3476,12 +3522,16 @@ impl GpuBaker {
             &self.occ_smooth,
             run,
             &[(&run.occ, &scratch[0], 21, 15), (&run.bent, &scratch[1], 22, 16)],
-            6,
+            if fast_mode { 2 } else { 6 },
         );
         if !run.custom.is_empty() {
             let scratch = Tex::new_without_srgb_view(device, "custom maps 2", res, res, CUSTOM_FORMAT, usage);
             for (target, _) in &run.custom {
-                Self::smooth_passes(device, &mut encoder, &self.cust_smooth, run, &[(target, &scratch, 37, 36)], 4);
+                Self::smooth_passes(
+                    device, &mut encoder, &self.cust_smooth, run,
+                    &[(target, &scratch, 37, 36)],
+                    if fast_mode { 2 } else { 4 },
+                );
             }
         }
 
@@ -3650,6 +3700,16 @@ pub(crate) mod tests {
         assert_eq!(settings.total_rays_per_texel_with_spatial_sharing(4), 90);
         assert_eq!(settings.total_rays_per_texel_with_spatial_sharing(3), 138, "unsupported factors use the full reference path");
         assert!((settings.adaptive_ray_samples_per_output_texel() - 27.25).abs() < 1e-6);
+
+        let mut fast = settings.clone();
+        fast.apply_quality(Quality::Fast);
+        assert_eq!(fast.final_bake_spatial_factor(), 4);
+        assert_eq!(fast.final_bake_rays_per_texel(), 14);
+        assert!((fast.adaptive_ray_samples_per_output_texel() - 0.875).abs() < 1e-6);
+        assert_eq!(fast.final_bake_resolution(2048, false), 1024);
+        assert_eq!(fast.final_bake_resolution(1024, false), 512);
+        assert_eq!(fast.final_bake_resolution(256, false), 256);
+        assert_eq!(fast.final_bake_resolution(2048, true), 2048);
 
         settings.maps &= !((1 << 0) | (1 << 2));
         assert_eq!(settings.total_rays_per_texel(), 65);
