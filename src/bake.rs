@@ -4586,6 +4586,47 @@ pub(crate) mod tests {
             "Bent normal angular error exceeds reference tolerance: MAE={bent_mean:.4}, P95={bent_p95:.4}");
     }
 
+    /// Fast deliberately trades texture detail and ray precision for a
+    /// much smaller final bake. Every built-in map must still be produced.
+    #[test]
+    #[ignore]
+    fn bake_fast_quality_keeps_all_thirteen_maps_available() {
+        let (device, queue) = gpu();
+        let mesh = Primitive::MaterialBall.build();
+        let gpu_mesh = GpuMesh::new(&device, &mesh);
+        let mut settings = BakeSettings::default();
+        settings.apply_quality(Quality::Fast);
+
+        let factor = settings.final_bake_spatial_factor();
+        let (baked, report, _) =
+            run_bake_with_spatial_factor(&device, &queue, &mesh, &gpu_mesh, &settings, 128, factor);
+
+        assert_eq!(factor, 4);
+        assert_eq!(report.rays_per_texel, 14);
+        assert_eq!(report.baked, ALL_MAPS, "Fast must not drop any built-in map");
+        assert_eq!(baked.maps[0].width, 128);
+        assert_eq!(baked.maps[1].width, 128);
+        assert_eq!(baked.maps[2].width, 128);
+
+        let map_a = read_texture(&device, &queue, &baked.maps[0]);
+        let map_b = read_texture(&device, &queue, &baked.maps[1]);
+        let map_c = read_texture(&device, &queue, &baked.maps[2]);
+        assert_eq!(map_a.len(), 128 * 128 * 4);
+        assert_eq!(map_b.len(), 128 * 128 * 8);
+        assert_eq!(map_c.len(), 128 * 128 * 4);
+
+        // Thickness (A alpha) and Sky Exposure (B red) are retained, not
+        // substituted with their neutral defaults.
+        let thickness_varies = (0..128usize * 128)
+            .any(|i| map_a[i * 4 + 3] < 250);
+        let sky_varies = (0..128usize * 128).any(|i| {
+            let value = f16_to_f32(u16::from_le_bytes([map_b[i * 8], map_b[i * 8 + 1]]));
+            value.is_finite() && value < 0.995
+        });
+        assert!(thickness_varies, "Fast Thickness output unexpectedly stayed neutral");
+        assert!(sky_varies, "Fast Sky Exposure output unexpectedly stayed neutral");
+    }
+
     /// Maps left out of the bake come out neutral and are reported missing.
     #[test]
     #[ignore]
