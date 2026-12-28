@@ -5560,14 +5560,14 @@ impl PainterApp {
             labeled(ui, "AO rays", |ui| ui.add(egui::Slider::new(&mut s.ao_rays, 4..=512)));
             labeled(ui, "Thickness rays", |ui| ui.add(egui::Slider::new(&mut s.thickness_rays, 0..=256)));
             labeled(ui, "Sky rays", |ui| ui.add(egui::Slider::new(&mut s.sky_rays, 0..=256)));
+            let bake_res = s.final_bake_resolution(self.engine.res, false);
+            let scale = bake_res as f64 / self.engine.res as f64;
+            let samples_per_output_texel = s.adaptive_ray_samples_per_output_texel() * scale * scale;
+            let total_samples_m = s.adaptive_ray_samples_per_output_texel() * (bake_res as f64).powi(2) / 1e6;
+            let resolution_note = if s.quality == Quality::Fast { "Fast: half resolution" } else { "Full resolution" };
             ui.label(
                 egui::RichText::new(format!(
-                    "≈{:.2} ray samples per final texel · {:.2}M total at {}²; Fast uses half resolution",
-                    s.adaptive_ray_samples_per_output_texel()
-                        * (s.final_bake_resolution(self.engine.res, false) as f64 / self.engine.res as f64).powi(2),
-                    s.adaptive_ray_samples_per_output_texel()
-                        * (s.final_bake_resolution(self.engine.res, false) as f64).powi(2) / 1e6
-                        * (self.engine.res as f64).powi(2) / (s.final_bake_resolution(self.engine.res, false) as f64).powi(2),
+                    "≈{samples_per_output_texel:.2} ray samples per final texel · {total_samples_m:.2}M total at {}² · {resolution_note}",
                     self.engine.res
                 ))
                 .small()
