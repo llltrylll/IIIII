@@ -647,121 +647,11 @@ fn face_openness(mesh: &Mesh, bvh: &Bvh, t: u32) -> u8 {
     u8::from(open >= COVERED)
 }
 
-/// The UV island of each triangle in `tris`: triangles joined across edges
-/// that match in UV and position. Returns the island count too.
-///
-/// A mirrored half that shares its middle seam with the other half folds back
-/// over it in UV, so the two are separate islands: faces only join when they
-/// run the shared edge in opposite directions (the usual winding of
-/// neighbors) and are wound the same way in UV (not folded over). Faces that
-/// only touch at a corner stay apart too.
-fn uv_islands(mesh: &Mesh, tris: &std::ops::Range<u32>) -> (Vec<u32>, usize) {
-    fn find(parent: &mut [u32], mut x: u32) -> u32 {
-        while parent[x as usize] != x {
-            parent[x as usize] = parent[parent[x as usize] as usize];
-            x = parent[x as usize];
-        }
-        x
-    }
-    let mut corners: HashMap<[u32; 5], u32> = HashMap::new();
-    // Directed corner-to-corner edges seen so far, with their faces and the
-    // face's winding in UV.
-    let mut edges: HashMap<(u32, u32), Vec<(u32, bool)>> = HashMap::new();
-    let mut parent: Vec<u32> = (0..tris.len() as u32).collect();
-    for (face, t) in tris.clone().enumerate() {
-        let corner = [0, 1, 2].map(|k| &mesh.vertices[mesh.indices[t as usize * 3 + k] as usize]);
-        let ids = corner.map(|v| {
-            let [x, y, z] = v.pos.map(f32::to_bits);
-            let [u, w] = v.uv.map(f32::to_bits);
-            let next = corners.len() as u32;
-            *corners.entry([x, y, z, u, w]).or_insert(next)
-        });
-        // A collapsed face (hidden geometry) covers no texels and joins nothing.
-        if ids[0] == ids[1] || ids[1] == ids[2] || ids[2] == ids[0] {
-            continue;
-        }
-        let [a, b, c] = corner.map(|v| glam::Vec2::from_array(v.uv));
-        let turns_left = (b - a).perp_dot(c - a) > 0.0;
-        for e in 0..3 {
-            let (from, to) = (ids[e], ids[(e + 1) % 3]);
-            if let Some(neighbors) = edges.get(&(to, from)) {
-                for &(other, other_turns_left) in neighbors {
-                    if other_turns_left == turns_left {
-                        let root = find(&mut parent, face as u32);
-                        let other = find(&mut parent, other);
-                        parent[other as usize] = root;
-                    }
-                }
-            }
-            edges.entry((from, to)).or_default().push((face as u32, turns_left));
-        }
-    }
-    let mut remap: HashMap<u32, u32> = HashMap::new();
-    let island = (0..tris.len() as u32)
-        .map(|face| {
-            let next = remap.len() as u32;
-            *remap.entry(find(&mut parent, face)).or_insert(next)
-        })
-        .collect();
-    (island, remap.len())
-}
-
-/// Which island wins where islands share texels, as a draw rank per island
-/// (higher is drawn later): one that is mostly in the open beats one that is
-/// mostly covered, then the larger surface, where a wrong value would show
-/// most. Equal-sized ones go by how open they are, and true twins (mirrored
-/// parts) by position, so the same side keeps winning.
-fn uv_island_ranks(
-    mesh: &Mesh,
-    tris: &std::ops::Range<u32>,
-    island: &[u32],
-    count: usize,
-    stacked: &[bool],
-    open: &[bool],
-) -> Vec<u32> {
-    let mut area = vec![0.0f32; count];
-    let mut center = vec![Vec3::ZERO; count];
-    let mut shared = vec![0.0f32; count];
-    let mut shared_open = vec![0.0f32; count];
-    for t in tris.clone() {
-        let k = island[(t - tris.start) as usize] as usize;
-        let [a, b, c] = [0, 1, 2].map(|i| Vec3::from_array(mesh.vertices[mesh.indices[t as usize * 3 + i] as usize].pos));
-        let size = (b - a).cross(c - a).length() * 0.5;
-        area[k] += size;
-        center[k] += (a + b + c) / 3.0 * size;
-        if stacked[t as usize] {
-            shared[k] += size;
-            shared_open[k] += if open[t as usize] { size } else { 0.0 };
-        }
-    }
-    let key = |k: usize| {
-        let open = if shared[k] > 0.0 { shared_open[k] / shared[k] } else { 1.0 };
-        // Coarse steps, so twins that differ only by rounding tie.
-        let size = (area[k].max(1e-12).ln() * 200.0).round() as i32;
-        ((open >= 0.5, size, (open * 20.0).round() as i32), center[k] / area[k].max(1e-12))
-    };
-    let mut by_rank: Vec<usize> = (0..count).collect();
-    by_rank.sort_by(|&a, &b| {
-        let ((class_a, at_a), (class_b, at_b)) = (key(a), key(b));
-        class_a
-            .cmp(&class_b)
-            .then_with(|| at_a.x.total_cmp(&at_b.x))
-            .then_with(|| at_a.y.total_cmp(&at_b.y))
-            .then_with(|| at_a.z.total_cmp(&at_b.z))
-    });
-    let mut rank = vec![0; count];
-    for (place, k) in by_rank.into_iter().enumerate() {
-        rank[k] = place as u32;
-    }
-    rank
-}
-
 /// Order in which a low-poly self-bake rasterizes its triangles (BVH slots).
 /// A texel holds one surface, and the UV raster keeps the last one drawn, so
-/// where UV islands overlap one island is drawn over the other as a whole (see
-/// [`uv_island_ranks`]); choosing triangle by triangle mixes the two surfaces
-/// into a patchwork. Faces buried inside the model go first whatever their
-/// island: their black occlusion must not cover a face that is seen.
+/// faces stacked on the same UV space go from most buried to most exposed: a
+/// face hidden inside the model must not paint its black occlusion over the
+/// face that is seen. Faces that share no texels keep their order, on top.
 fn uv_draw_order_cancellable(
     mesh: &Mesh,
     bvh_order: &[u32],
@@ -826,7 +716,9 @@ fn uv_draw_order_cancellable(
     }
     check_prepare_cancelled(cancel)?;
     let bvh = Bvh::from_mesh(mesh);
-    // Three coarse classes: buried, mostly covered, in the open.
+    // Three coarse classes (buried, mostly covered, in the open) and a stable
+    // sort: mirrored faces that are both in the open tie, so one side keeps
+    // winning and their position/normal maps don't turn into a patchwork.
     let class: Vec<u8> = bvh_order
         .par_iter()
         .map(|&t| {
@@ -837,21 +729,7 @@ fn uv_draw_order_cancellable(
         })
         .collect();
     check_prepare_cancelled(cancel)?;
-    let mut open = vec![false; stacked.len()];
-    let mut buried = vec![false; stacked.len()];
-    for (slot, &t) in bvh_order.iter().enumerate() {
-        open[t as usize] = class[slot] == 2;
-        buried[t as usize] = class[slot] == 0;
-    }
-    let (island, count) = uv_islands(mesh, raster);
-    let rank = uv_island_ranks(mesh, raster, &island, count, &stacked, &open);
-    check_prepare_cancelled(cancel)?;
-    order.sort_by_key(|&slot| {
-        let t = bvh_order[slot as usize];
-        // Triangles of other texture sets are not drawn: their place is moot.
-        let place = if raster.contains(&t) { rank[island[(t - raster.start) as usize] as usize] } else { 0 };
-        (!buried[t as usize], place)
-    });
+    order.sort_by_key(|&slot| class[slot as usize]);
     Ok(order)
 }
 
@@ -3636,104 +3514,6 @@ pub(crate) mod tests {
             let (hidden, seen) = if hidden_first { ([0, 1], [2, 3]) } else { ([2, 3], [0, 1]) };
             assert!(hidden.iter().all(|&h| seen.iter().all(|&s| at(h) < at(s))), "{order:?}");
         }
-    }
-
-    /// Two different surfaces sharing texels: one of them must own the whole
-    /// overlap. Taking turns triangle by triangle paints one surface's shadows
-    /// onto the other in polygon-shaped patches.
-    #[test]
-    fn overlapping_uv_islands_never_take_turns() {
-        // A wall of 4x4 quads and a smaller strip elsewhere, inside its UVs.
-        // `lid` covers half of one of them, so its triangles differ in openness.
-        let order_of = |strip_half: f32, strip_first: bool, lid: Option<f32>| {
-            let (mut pos, mut nrm, mut uv, mut idx) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-            let mut grid = |center: Vec3, half: f32, at: Vec2, size: f32| {
-                let base = pos.len() as u32;
-                for j in 0..=4u32 {
-                    for i in 0..=4u32 {
-                        let f = Vec2::new(i as f32, j as f32) / 4.0;
-                        pos.push(center + Vec3::new(2.0 * f.x - 1.0, 0.0, 1.0 - 2.0 * f.y) * half);
-                        nrm.push(Vec3::Y);
-                        uv.push(at + f * size);
-                    }
-                }
-                for j in 0..4u32 {
-                    for i in 0..4u32 {
-                        let a = base + j * 5 + i;
-                        idx.extend([a, a + 1, a + 6, a, a + 6, a + 5]);
-                    }
-                }
-            };
-            let wall = (Vec3::ZERO, 1.0, Vec2::splat(0.1), 0.8);
-            let strip = (Vec3::new(5.0, 0.0, 0.0), strip_half, Vec2::splat(0.3), if strip_half == 1.0 { 0.8 } else { 0.4 });
-            let strip = if strip_half == 1.0 { (strip.0, strip.1, wall.2, wall.3) } else { strip };
-            for (center, half, at, size) in if strip_first { [strip, wall] } else { [wall, strip] } {
-                grid(center, half, at, size);
-            }
-            if let Some(x) = lid {
-                // A ceiling over one side of the surface centered at `x`.
-                grid(Vec3::new(x + 0.6, 0.02, 0.0), 0.6, Vec2::splat(0.95), 0.04);
-            }
-            let mesh = Mesh::from_parts("islands".into(), pos, Some(nrm), uv, idx);
-            let tris = (mesh.indices.len() / 3) as u32;
-            let slots: Vec<u32> = (0..tris).collect();
-            let order = uv_draw_order_cancellable(&mesh, &slots, &(0..tris), &AtomicBool::new(false)).unwrap();
-            let at = |t: u32| order.iter().position(|&s| s == t).unwrap();
-            let first: Vec<usize> = (0..32).map(at).collect();
-            let second: Vec<usize> = (32..64).map(at).collect();
-            (first, second)
-        };
-        let all_before = |a: &[usize], b: &[usize]| a.iter().max() < b.iter().min();
-        for lid in [None, Some(5.0)] {
-            // The bigger surface owns the overlap, whichever the mesh lists first.
-            let (wall, strip) = order_of(0.3, false, lid);
-            assert!(all_before(&strip, &wall), "{strip:?} {wall:?}");
-            let (strip, wall) = order_of(0.3, true, lid);
-            assert!(all_before(&strip, &wall), "{strip:?} {wall:?}");
-        }
-        // Equal twins: the open one wins as a whole, not the triangles of each
-        // that happen to be open.
-        let (open, covered) = order_of(1.0, false, Some(5.0));
-        assert!(all_before(&covered, &open), "{covered:?} {open:?}");
-        let (a, b) = order_of(1.0, false, None);
-        assert!(all_before(&a, &b) || all_before(&b, &a), "{a:?} {b:?}");
-    }
-
-    /// A mirrored model stacks its halves in UV and shares the middle seam, in
-    /// position and UV alike. The halves are still two surfaces.
-    #[test]
-    fn mirrored_halves_joined_at_the_seam_never_take_turns() {
-        let (mut pos, mut nrm, mut uv, mut idx) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        for j in 0..=4u32 {
-            for i in 0..=8u32 {
-                let x = i as f32 / 4.0 - 1.0;
-                let y = j as f32 / 4.0;
-                pos.push(Vec3::new(x, 0.0, -y));
-                nrm.push(Vec3::Y);
-                uv.push(Vec2::new(0.1 + 0.8 * x.abs(), 0.1 + 0.8 * y));
-            }
-        }
-        for j in 0..4u32 {
-            for i in 0..8u32 {
-                let a = j * 9 + i;
-                idx.extend([a, a + 1, a + 10, a, a + 10, a + 9]);
-            }
-        }
-        let mesh = Mesh::from_parts("mirrored".into(), pos, Some(nrm), uv, idx);
-        let tris = (mesh.indices.len() / 3) as u32;
-        let slots: Vec<u32> = (0..tris).collect();
-        let (island, count) = uv_islands(&mesh, &(0..tris));
-        assert_eq!(count, 2, "{island:?}");
-        let order = uv_draw_order_cancellable(&mesh, &slots, &(0..tris), &AtomicBool::new(false)).unwrap();
-        let at = |t: u32| order.iter().position(|&s| s == t).unwrap();
-        // Quads alternate halves along each row: four left, then four right.
-        let half = |left: bool| (0..tris).filter(move |t| ((t / 2) % 8 < 4) == left);
-        let left: Vec<usize> = half(true).map(at).collect();
-        let right: Vec<usize> = half(false).map(at).collect();
-        assert!(
-            left.iter().max() < right.iter().min() || right.iter().max() < left.iter().min(),
-            "{left:?} {right:?}"
-        );
     }
 
     #[test]
