@@ -555,14 +555,17 @@ struct BakeVertex {
     normal_curvature: [f32; 4],
 }
 
-/// One BVH-ordered triangle: three source vertex indices plus per-triangle
-/// part, ID and name-match group metadata. 24 bytes instead of three expanded
-/// position and normal pairs (96 bytes) for every triangle.
+/// One BVH-ordered triangle: three source vertex indices, per-triangle part,
+/// ID and name-match group metadata, and the corner positions. The positions
+/// repeat the vertex buffer's so a ray test reads one contiguous 64-byte
+/// record (one cache line) instead of chasing three indices to three places.
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct BakeTriangle {
     indices: [u32; 3],
     metadata: [u32; 3],
+    positions: [[f32; 3]; 3],
+    pad: u32,
 }
 
 /// Low-poly fold-neighbor slots, indexed in BVH order. UV seams are welded
@@ -1868,6 +1871,8 @@ pub fn prepare_cancellable(
         bake_triangles.push(BakeTriangle {
             indices: [tri[0], tri[1], tri[2]],
             metadata: [tri_part[t], tri_id[t], src_group.get(t).copied().unwrap_or(0)],
+            positions: [0, 1, 2].map(|k| positions[tri[k] as usize].to_array()),
+            pad: 0,
         });
         if has_vertex_colors {
             let flat_id = ids.get(tri_id[t] as usize).copied().unwrap_or([0.5, 0.5, 0.5, 1.0]);
@@ -3612,13 +3617,20 @@ pub(crate) mod tests {
         assert_eq!(scene.bake_vertices.len(), mesh.vertices.len());
         assert_eq!(scene.bake_triangles.len(), mesh.indices.len() / 3);
         assert_eq!(std::mem::size_of::<BakeVertex>(), 28);
-        assert_eq!(std::mem::size_of::<BakeTriangle>(), 24);
+        // One cache line: indices, metadata and the corner positions.
+        assert_eq!(std::mem::size_of::<BakeTriangle>(), 64);
 
         let mut source: Vec<[u32; 3]> = mesh.indices.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect();
         let mut packed: Vec<[u32; 3]> = scene.bake_triangles.iter().map(|t| [t.indices[0], t.indices[1], t.indices[2]]).collect();
         source.sort_unstable();
         packed.sort_unstable();
         assert_eq!(packed, source, "BVH ordering must preserve each source triangle exactly");
+
+        for triangle in &scene.bake_triangles {
+            for (corner, &index) in triangle.indices.iter().enumerate() {
+                assert_eq!(triangle.positions[corner], mesh.vertices[index as usize].pos);
+            }
+        }
 
         for (i, vertex) in scene.bake_vertices.iter().enumerate() {
             assert_eq!(&vertex.position[..3], &mesh.vertices[i].pos);
@@ -3628,9 +3640,9 @@ pub(crate) mod tests {
         assert!(scene.bake_triangles.iter().all(|t| t.metadata[0] < scene.part_count as u32));
 
         // Old payload: 3 corners * 2 vec4 values per triangle = 96 bytes/T.
-        // Indexed payload: one 28-byte record per vertex and 24 bytes per triangle.
+        // Indexed payload: one 28-byte record per vertex and 64 bytes per triangle.
         let expanded = scene.bake_triangles.len() * 96;
-        let indexed = scene.bake_vertices.len() * 28 + scene.bake_triangles.len() * 24;
+        let indexed = scene.bake_vertices.len() * 28 + scene.bake_triangles.len() * 64;
         println!(
             "  indexed Bake payload: {} vertices, {} triangles; {indexed} bytes vs {expanded} expanded bytes ({:.1}% less)",
             scene.bake_vertices.len(), scene.bake_triangles.len(),
@@ -4452,6 +4464,41 @@ pub(crate) mod tests {
         for mesh in &meshes {
             let baked = bake(&device, &queue, mesh, &BakeSettings::default(), 1024);
             write_pngs(&baked, &mesh.name.to_lowercase().replace(' ', "_"));
+        }
+    }
+
+    /// Speed work: times one Standard low-poly bake and dumps the raw packed
+    /// maps, so two builds can be compared texel by texel.
+    /// MP_BENCH_MESH (required), MP_BENCH_RES, MP_BENCH_OUT.
+    #[test]
+    #[ignore]
+    fn bench_bake() {
+        let (_instance, adapter, device, queue) = gpu_with_adapter();
+        let path = std::env::var("MP_BENCH_MESH").expect("set MP_BENCH_MESH to a mesh file");
+        let res = std::env::var("MP_BENCH_RES").ok().and_then(|v| v.parse().ok()).unwrap_or(1024);
+        let mesh = Mesh::load_file(Path::new(&path)).unwrap_or_else(|e| panic!("{path}: {e}"));
+        let gpu_mesh = GpuMesh::new(&device, &mesh);
+        let mut settings = BakeSettings::default();
+        let rays = |name: &str, default: u32| std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default);
+        settings.ao_rays = rays("MP_BENCH_AO", settings.ao_rays);
+        settings.thickness_rays = rays("MP_BENCH_TH", settings.thickness_rays);
+        settings.sky_rays = rays("MP_BENCH_SKY", settings.sky_rays);
+        let start = std::time::Instant::now();
+        let mut scene = prepare(&mesh, &settings, 0).expect("bake source");
+        let baker = GpuBaker::new_for_adapter(&device, &adapter);
+        let mut run = baker.start_owned(&device, &queue, &gpu_mesh, &mut scene, &settings, res);
+        let ctx = egui::Context::default();
+        let baked = loop {
+            if let Some(maps) = baker.pump(&mut run, &device, &queue, &ctx) {
+                break maps;
+            }
+            device.poll(wgpu::PollType::wait_indefinitely()).expect("device poll");
+        };
+        device.poll(wgpu::PollType::wait_indefinitely()).expect("device poll");
+        println!("  bench: {res}px in {:.2}s", start.elapsed().as_secs_f32());
+        if let Ok(out) = std::env::var("MP_BENCH_OUT") {
+            let bytes: Vec<u8> = baked.maps.iter().flat_map(|t| read_texture(&device, &queue, t)).collect();
+            std::fs::write(out, bytes).unwrap();
         }
     }
 

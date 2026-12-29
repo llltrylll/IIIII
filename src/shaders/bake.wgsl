@@ -47,6 +47,8 @@ struct BakeVertex {
 struct BakeTriangle {
     indices: array<u32, 3>,
     metadata: array<u32, 3>, // part, ID index, name group
+    positions: array<f32, 9>, // three corners, for the ray tests
+    pad: u32,
 };
 
 @group(0) @binding(5) var<storage, read> bake_vertices: array<BakeVertex>;
@@ -95,9 +97,12 @@ struct BakeTriangle {
 @group(0) @binding(40) var<storage, read> fold_neighbors: array<vec4<u32>>;
 
 fn tri_position(ti: u32, corner: u32) -> vec3<f32> {
-    let vi = bake_triangles[ti].indices[corner];
-    let p = bake_vertices[vi].position;
-    return vec3<f32>(p[0], p[1], p[2]);
+    let k = corner * 3u;
+    return vec3<f32>(
+        bake_triangles[ti].positions[k],
+        bake_triangles[ti].positions[k + 1u],
+        bake_triangles[ti].positions[k + 2u],
+    );
 }
 
 // Edge neighbors are precomputed on the CPU and indexed in BVH order.

@@ -189,6 +189,10 @@ impl Bvh {
         let mut order: Vec<u32> = (0..n as u32).collect();
         let mut nodes = Vec::with_capacity(2 * n / MAX_LEAF as usize + 1);
         nodes.push(Node { min: Vec3::ZERO, max: Vec3::ZERO, first: 0, count: n as u32 });
+        // An unused slot, so every pair of children starts on an even index:
+        // on the GPU the two 32-byte siblings tested together then share one
+        // 64-byte cache line instead of straddling two.
+        nodes.push(Node { min: Vec3::ZERO, max: Vec3::ZERO, first: 0, count: 0 });
         let mut stack = vec![(0usize, 0u32)];
 
         while let Some((ni, depth)) = stack.pop() {
