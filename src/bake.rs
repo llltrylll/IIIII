@@ -647,8 +647,14 @@ fn face_openness(mesh: &Mesh, bvh: &Bvh, t: u32) -> u8 {
     u8::from(open >= COVERED)
 }
 
-/// The UV island of each triangle in `tris`: triangles joined through corners
-/// that have the same UV and the same position. Returns the island count too.
+/// The UV island of each triangle in `tris`: triangles joined across edges
+/// that match in UV and position. Returns the island count too.
+///
+/// A mirrored half that shares its middle seam with the other half folds back
+/// over it in UV, so the two are separate islands: faces only join when they
+/// run the shared edge in opposite directions (the usual winding of
+/// neighbors) and are wound the same way in UV (not folded over). Faces that
+/// only touch at a corner stay apart too.
 fn uv_islands(mesh: &Mesh, tris: &std::ops::Range<u32>) -> (Vec<u32>, usize) {
     fn find(parent: &mut [u32], mut x: u32) -> u32 {
         while parent[x as usize] != x {
@@ -658,31 +664,43 @@ fn uv_islands(mesh: &Mesh, tris: &std::ops::Range<u32>) -> (Vec<u32>, usize) {
         x
     }
     let mut corners: HashMap<[u32; 5], u32> = HashMap::new();
-    let mut parent: Vec<u32> = Vec::new();
-    let mut first = Vec::with_capacity(tris.len());
-    for t in tris.clone() {
-        let ids = [0, 1, 2].map(|k| {
-            let v = &mesh.vertices[mesh.indices[t as usize * 3 + k] as usize];
+    // Directed corner-to-corner edges seen so far, with their faces and the
+    // face's winding in UV.
+    let mut edges: HashMap<(u32, u32), Vec<(u32, bool)>> = HashMap::new();
+    let mut parent: Vec<u32> = (0..tris.len() as u32).collect();
+    for (face, t) in tris.clone().enumerate() {
+        let corner = [0, 1, 2].map(|k| &mesh.vertices[mesh.indices[t as usize * 3 + k] as usize]);
+        let ids = corner.map(|v| {
             let [x, y, z] = v.pos.map(f32::to_bits);
             let [u, w] = v.uv.map(f32::to_bits);
-            *corners.entry([x, y, z, u, w]).or_insert_with(|| {
-                parent.push(parent.len() as u32);
-                parent.len() as u32 - 1
-            })
+            let next = corners.len() as u32;
+            *corners.entry([x, y, z, u, w]).or_insert(next)
         });
-        let root = find(&mut parent, ids[0]);
-        for id in &ids[1..] {
-            let other = find(&mut parent, *id);
-            parent[other as usize] = root;
+        // A collapsed face (hidden geometry) covers no texels and joins nothing.
+        if ids[0] == ids[1] || ids[1] == ids[2] || ids[2] == ids[0] {
+            continue;
         }
-        first.push(ids[0]);
+        let [a, b, c] = corner.map(|v| glam::Vec2::from_array(v.uv));
+        let turns_left = (b - a).perp_dot(c - a) > 0.0;
+        for e in 0..3 {
+            let (from, to) = (ids[e], ids[(e + 1) % 3]);
+            if let Some(neighbors) = edges.get(&(to, from)) {
+                for &(other, other_turns_left) in neighbors {
+                    if other_turns_left == turns_left {
+                        let root = find(&mut parent, face as u32);
+                        let other = find(&mut parent, other);
+                        parent[other as usize] = root;
+                    }
+                }
+            }
+            edges.entry((from, to)).or_default().push((face as u32, turns_left));
+        }
     }
     let mut remap: HashMap<u32, u32> = HashMap::new();
-    let island = first
-        .into_iter()
-        .map(|id| {
+    let island = (0..tris.len() as u32)
+        .map(|face| {
             let next = remap.len() as u32;
-            *remap.entry(find(&mut parent, id)).or_insert(next)
+            *remap.entry(find(&mut parent, face)).or_insert(next)
         })
         .collect();
     (island, remap.len())
@@ -3679,6 +3697,43 @@ pub(crate) mod tests {
         assert!(all_before(&covered, &open), "{covered:?} {open:?}");
         let (a, b) = order_of(1.0, false, None);
         assert!(all_before(&a, &b) || all_before(&b, &a), "{a:?} {b:?}");
+    }
+
+    /// A mirrored model stacks its halves in UV and shares the middle seam, in
+    /// position and UV alike. The halves are still two surfaces.
+    #[test]
+    fn mirrored_halves_joined_at_the_seam_never_take_turns() {
+        let (mut pos, mut nrm, mut uv, mut idx) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for j in 0..=4u32 {
+            for i in 0..=8u32 {
+                let x = i as f32 / 4.0 - 1.0;
+                let y = j as f32 / 4.0;
+                pos.push(Vec3::new(x, 0.0, -y));
+                nrm.push(Vec3::Y);
+                uv.push(Vec2::new(0.1 + 0.8 * x.abs(), 0.1 + 0.8 * y));
+            }
+        }
+        for j in 0..4u32 {
+            for i in 0..8u32 {
+                let a = j * 9 + i;
+                idx.extend([a, a + 1, a + 10, a, a + 10, a + 9]);
+            }
+        }
+        let mesh = Mesh::from_parts("mirrored".into(), pos, Some(nrm), uv, idx);
+        let tris = (mesh.indices.len() / 3) as u32;
+        let slots: Vec<u32> = (0..tris).collect();
+        let (island, count) = uv_islands(&mesh, &(0..tris));
+        assert_eq!(count, 2, "{island:?}");
+        let order = uv_draw_order_cancellable(&mesh, &slots, &(0..tris), &AtomicBool::new(false)).unwrap();
+        let at = |t: u32| order.iter().position(|&s| s == t).unwrap();
+        // Quads alternate halves along each row: four left, then four right.
+        let half = |left: bool| (0..tris).filter(move |t| ((t / 2) % 8 < 4) == left);
+        let left: Vec<usize> = half(true).map(at).collect();
+        let right: Vec<usize> = half(false).map(at).collect();
+        assert!(
+            left.iter().max() < right.iter().min() || right.iter().max() < left.iter().min(),
+            "{left:?} {right:?}"
+        );
     }
 
     #[test]
