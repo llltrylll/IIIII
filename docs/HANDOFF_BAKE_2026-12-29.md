@@ -1,28 +1,28 @@
-# Handoff: bake fixes (Claude, 2026-12-29)
+# Handoff: bake (Claude, 2026-12-29)
 
-Branch: `claude/restore-shadow-bake`. Code equals `7c4d433`. Not merged into `master`.
+Branch: `claude/restore-shadow-bake`. Not merged into `master`.
 Note: this branch was created before the no-new-branch rule was read.
 
-## Changed behavior
-- Restored the full-density shadow bake of 2026-12-25; projects saved by the "Fast" build use it too.
-- "Recalculate shadows" updates every visible Texture Set that has a full bake.
-- The eraser removes every painted channel, not only the ones enabled on the brush.
-- Reverted: the "one UV island wins each overlap" change (`f8aca75`, `ceff939`). After it the
-  owner saw banded shadows inside the anubis head (screenshot, 2026-12-29). Cause not confirmed
-  on his mesh; do not reapply without that mesh.
-- Bake triangles keep their corners next to each other (same output, little or no speed gain).
+## Current state
+- The bake code (bake.rs, bvh.rs, cage.rs, shaders) is identical to `6d4a3a0`, the build the
+  owner confirmed as good (run 52249266029).
+- Still on top of it: "Recalculate shadows" covers every visible baked set (`813ab94`) and the
+  eraser removes every painted channel (`563efd3`). The owner has not validated these since the
+  rollback.
 
-## Tests
-- After the revert the code is identical to `7c4d433`, whose CI and Portable Windows RAR passed
-  (run 52438901928).
+## Rolled back
+The owner reported that shadow calculation regressed.
+- `7c4d433` (bake triangle layout and BVH padding, meant as a speed-up). Same output on the
+  software drivers used for testing, no speed gain on the owner's machine (Vega 8, OpenGL), and
+  the first polygonal shadow artifact was reported on the first build that had it. Likely cause,
+  not proven.
+- `f8aca75`, `ceff939` (one UV island wins each overlap). A misdiagnosis of that artifact; the
+  owner then saw banded shadows inside the anubis head.
+The builds of `7c4d433` and `ceff939` were deleted at the owner's request.
 
 ## Unresolved
-- Bake speed on the owner's machine (Vega 8, OpenGL) has not noticeably improved.
-- The polygonal shadow artifact on overlapped UVs (box face) is open again.
-- Whether the banded shadows are gone without the reverted change is waiting for the owner.
-- Objects hidden inside a visible set get white AO after "Recalculate shadows"; recalculate
-  again after showing them.
+- Bake speed: the original goal. Nothing tried so far made it faster on the owner's machine.
 
 ## Next task
-- Owner checks the anubis head on the `7c4d433` build. Get the anubis .fbx/.obj before any
-  further change to bake output.
+- Do not change bake output without the owner's mesh and a check on his OpenGL driver: matching
+  maps on Mesa were not enough.
