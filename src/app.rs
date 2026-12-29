@@ -2164,6 +2164,14 @@ fn slider(ui: &mut egui::Ui, label: &str, v: &mut f32, range: std::ops::RangeInc
     labeled(ui, label, |ui| ui.add(egui::Slider::new(v, range).max_decimals(2)).changed())
 }
 
+/// The eraser starts with every channel on, so it removes whatever was painted:
+/// opacity, height and the rest, not only what a new paint brush lays down.
+fn eraser_brush() -> Brush {
+    let mut brush = Brush::default();
+    brush.mat.enabled = [true; crate::engine::CHANNELS];
+    brush
+}
+
 fn swap_brushes(active: &mut Brush, other: &mut Brush) {
     std::mem::swap(active, other);
     let left = &*other;
@@ -2670,7 +2678,7 @@ impl PainterApp {
             target: StrokeTarget::Content,
             tool: Tool::Paint,
             brush: Brush::default(),
-            other_brush: Brush::default(),
+            other_brush: eraser_brush(),
             color2: [0.95, 0.95, 0.95],
             color_sliders: ColorSliders::default(),
             color_hud_open: false,
@@ -7085,5 +7093,21 @@ mod brush_symmetry_regression_tests {
         assert_eq!(raw_stamp_batch_limit(ViewKind::V3d, BrushProjection::Uv, 3), limit / 2);
         assert_eq!(raw_stamp_batch_limit(ViewKind::V3d, BrushProjection::Screen, 1), limit);
         assert_eq!(raw_stamp_batch_limit(ViewKind::V2d, BrushProjection::Screen, 1), limit);
+    }
+}
+
+#[cfg(test)]
+mod eraser_brush_tests {
+    use super::*;
+
+    #[test]
+    fn the_eraser_removes_every_channel_even_after_painting_with_the_brush() {
+        let (mut active, mut other) = (Brush::default(), eraser_brush());
+        active.mat.enabled[crate::engine::OPACITY] = true;
+        active.mat.opacity = 0.3;
+        swap_brushes(&mut active, &mut other);
+        assert_eq!(active.mat.enabled, [true; crate::engine::CHANNELS]);
+        swap_brushes(&mut active, &mut other);
+        assert!(!active.mat.enabled[crate::engine::EMISSION], "the paint brush keeps its own channels");
     }
 }
