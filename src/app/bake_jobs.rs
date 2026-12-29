@@ -77,6 +77,15 @@ fn visible_shadow_bake_mesh(source: &crate::mesh::Mesh, hidden: &[bool]) -> Opti
     Some(mesh)
 }
 
+/// The Texture Sets "Recalculate shadows" updates: every visible one that
+/// already has a full bake, the active one first.
+fn shadow_recalculation_targets(active: usize, hidden: &[bool], has_bake: &[bool]) -> Vec<usize> {
+    std::iter::once(active)
+        .chain((0..has_bake.len()).filter(|&set| set != active))
+        .filter(|&set| has_bake.get(set).copied().unwrap_or(false) && !hidden.get(set).copied().unwrap_or(false))
+        .collect()
+}
+
 /// Counts triangles in one Texture Set whose UV triangle has no usable area.
 /// Such faces cannot generate texels in the bake's UV raster pass.
 pub(super) fn degenerate_uv_triangles(mesh: &crate::mesh::Mesh, set: usize) -> (usize, usize) {
@@ -269,42 +278,44 @@ impl PainterApp {
         self.start_bake_set(self.sets.active, ctx);
     }
 
-    /// Rebuilds only the active Texture Set's Ambient Occlusion shadow map.
-    /// The completed AO channel is merged into the current packed map texture,
-    /// preserving curvature, cavity, thickness, ID and all painted map fixes.
+    /// Rebuilds the Ambient Occlusion shadow map of every visible Texture Set
+    /// that has a full bake. The completed AO channel is merged into the current
+    /// packed map texture, preserving curvature, cavity, thickness, ID and all
+    /// painted map fixes.
     pub(super) fn start_bake_ambient_occlusion(&mut self, ctx: &egui::Context) {
         if self.bake_job.is_some() {
             self.status = "A bake is already running; the AO update was not started.".into();
             return;
         }
-        if !self.engine.has_bake {
-            self.status = "Run a full mesh-map bake once before recalculating Ambient Occlusion.".into();
-            return;
-        }
-
+        let has_bake: Vec<bool> = self.set_engines().iter().map(|engine| engine.has_bake).collect();
         let hidden = hidden_triangles(&self.mesh, &self.sets.hidden, &self.hidden_objects);
-        let nothing_visible = self.mesh.sets.get(self.sets.active)
-            .is_some_and(|set| set.tris.clone().all(|t| hidden.get(t as usize).copied().unwrap_or(false)));
-        if nothing_visible {
-            self.status = "Show the active Texture Set before recalculating its shadows.".into();
+        let mut targets = shadow_recalculation_targets(self.sets.active, &self.sets.hidden, &has_bake);
+        // A set whose objects are all hidden has nothing to receive shadows.
+        targets.retain(|&set| {
+            self.mesh.sets.get(set).is_some_and(|set| {
+                !set.tris.clone().all(|t| hidden.get(t as usize).copied().unwrap_or(false))
+            })
+        });
+        if targets.is_empty() {
+            self.status = "Nothing to recalculate: show a Texture Set that already has a full mesh-map bake.".into();
             return;
         }
 
         self.ensure_valid_full_bake_id_source();
         self.bake_id_only = false;
         self.bake_ao_only = true;
-        self.sets.bake_queue.clear();
+        self.sets.bake_queue = targets.iter().skip(1).copied().collect();
         let settings = ambient_occlusion_only_settings(self.bake_settings.clone());
         self.bake_batch_settings = Some(settings);
         self.bake_batch_id_sources = None;
         self.bake_batch_followup_id_sets.clear();
         self.status = "Recalculating Ambient Occlusion shadow map…".into();
-        self.start_bake_set(self.sets.active, ctx);
+        self.start_bake_set(targets[0], ctx);
     }
 
-    /// Recalculate shadows on the active Texture Set. If that set has never
-    /// had a complete map bake, create its initial maps first; otherwise bake
-    /// only AO and merge it into the existing packed map texture.
+    /// Recalculate shadows on every visible Texture Set. If the active one has
+    /// never had a complete map bake, create its initial maps first; otherwise
+    /// bake only AO and merge it into the existing packed map textures.
     pub(super) fn start_recalculate_shadows(&mut self, ctx: &egui::Context) {
         if self.bake_job.is_some() {
             self.pending_shadow_recalculation = true;
@@ -312,12 +323,18 @@ impl PainterApp {
             return;
         }
 
-        if self.engine.has_bake {
+        let active_hidden = self.sets.hidden.get(self.sets.active).copied().unwrap_or(false);
+        if self.engine.has_bake || active_hidden {
             self.start_bake_ambient_occlusion(ctx);
         } else {
             let set_name = self.mesh.sets.get(self.sets.active)
                 .map_or_else(|| "active Texture Set".to_owned(), |set| set.name.clone());
+            let others_baked = self.set_engines().iter().enumerate().any(|(set, engine)| {
+                engine.has_bake && !self.sets.hidden.get(set).copied().unwrap_or(false)
+            });
             self.start_bake(ctx);
+            // The other sets' shadows follow once the active one has its maps.
+            self.pending_shadow_recalculation = others_baked;
             self.status = format!(
                 "{set_name} has no previous mesh-map bake; generating its initial maps before shadows can be recalculated."
             );
@@ -621,7 +638,8 @@ impl PainterApp {
             phase_started: Instant::now(),
         });
         self.status = if self.bake_ao_only {
-            "Preparing Ambient Occlusion shadow-map update…".into()
+            let name = self.mesh.sets.get(set).map_or("active Texture Set", |set| set.name.as_str());
+            format!("Preparing shadow update of {name} ({} more after it)…", self.sets.bake_queue.len())
         } else if self.mesh.sets.len() > 1 {
             format!("Preparing bake of {}…", self.mesh.sets[set].name)
         } else {
@@ -914,7 +932,7 @@ impl PainterApp {
 mod project_bake_source_plan_tests {
     use super::{
         ambient_occlusion_only_settings, hidden_triangles, id_only_settings, next_full_bake_id_source,
-        project_bake_source_plan, queue_deferred_id_rebake, set_id_source_preferences,
+        project_bake_source_plan, queue_deferred_id_rebake, set_id_source_preferences, shadow_recalculation_targets,
         vertex_color_rebake_targets, vertex_id_rebake_already_scheduled, visible_shadow_bake_mesh,
     };
     use crate::bake::IdSource;
@@ -939,6 +957,15 @@ mod project_bake_source_plan_tests {
                 assert_eq!(corners, &mesh.indices[t * 3..t * 3 + 3]);
             }
         }
+    }
+
+    #[test]
+    fn shadow_recalculation_updates_every_visible_baked_set() {
+        let has_bake = [true, true, false, true];
+        assert_eq!(shadow_recalculation_targets(1, &[], &has_bake), vec![1, 0, 3]);
+        // Hidden and never-baked sets are left alone, the active one included.
+        assert_eq!(shadow_recalculation_targets(1, &[false, true], &has_bake), vec![0, 3]);
+        assert_eq!(shadow_recalculation_targets(2, &[], &has_bake), vec![0, 1, 3]);
     }
 
     #[test]
