@@ -41,6 +41,7 @@ mod preview_shader;
 mod smart_io;
 mod welcome;
 mod mcp_tools;
+mod model_update;
 pub(crate) mod prefs;
 mod project_io;
 /// The GPU shelf renderer stays compiled for its shared image-preparation
@@ -398,6 +399,8 @@ enum Action {
     Exit,
     ChangeMesh(Primitive),
     ImportMesh,
+    /// Re-reads a changed model, keeping the painted work.
+    UpdateMesh,
     Undo,
     Redo,
     AddPaint,
@@ -1102,6 +1105,8 @@ pub struct PainterApp {
     preview: preview_shader::PreviewShader,
     /// A crash report the last run left, shown once.
     crash_report: Option<std::path::PathBuf>,
+    /// What File > Update model has to tell, until dismissed.
+    update_notice: Option<String>,
     frame_ms: f32,
     /// egui's stable delta (may be predicted after reactive/idle periods), in milliseconds.
     frame_interval_ms: f32,
@@ -2776,6 +2781,7 @@ impl PainterApp {
             project_open: None,
             preview: Default::default(),
             crash_report: crate::crash::take_report(),
+            update_notice: None,
             frame_ms: 0.0,
             frame_interval_ms: 0.0,
             frame_wall_interval_ms: 0.0,
@@ -2956,6 +2962,14 @@ impl PainterApp {
                     if let Some(path) = rfd::FileDialog::new().add_filter("Mesh (FBX, OBJ)", &crate::import::EXTENSIONS).pick_file() {
                         match Mesh::load_file(&path) {
                             Ok(mesh) => self.load_mesh(mesh, ctx),
+                            Err(e) => self.status = e,
+                        }
+                    }
+                }
+                Action::UpdateMesh => {
+                    if let Some(path) = rfd::FileDialog::new().add_filter("Mesh (FBX, OBJ)", &crate::import::EXTENSIONS).pick_file() {
+                        match Mesh::load_file(&path) {
+                            Ok(mesh) => self.update_model(mesh, ctx),
                             Err(e) => self.status = e,
                         }
                     }
@@ -4311,6 +4325,14 @@ impl PainterApp {
                 });
                 if ui.button(theme::with_icon(icons::CUBE, "Import mesh (FBX, OBJ)…")).clicked() {
                     self.pending.push(Action::ImportMesh);
+                    ui.close();
+                }
+                if ui
+                    .button(theme::with_icon(icons::CUBE, "Update model (keep work)…"))
+                    .on_hover_text("Reads the changed FBX or OBJ again. Layers and camera stay, and the mesh maps are baked again.")
+                    .clicked()
+                {
+                    self.pending.push(Action::UpdateMesh);
                     ui.close();
                 }
                 let spp = ui
@@ -6707,6 +6729,7 @@ impl eframe::App for PainterApp {
             self.apply_preferences(&ctx);
             self.bake_window(&ctx);
             self.spp_report_window(&ctx);
+            self.update_notice_window(&ctx);
             self.help_window(&ctx);
             self.about_window(&ctx);
             self.crash_window(&ctx);

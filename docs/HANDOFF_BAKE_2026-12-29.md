@@ -45,9 +45,18 @@ The builds of `7c4d433` and `ceff939` were deleted at the owner's request.
 ## Next task
 - Read the four timing lines from his next snapshot. Hybrid CPU tracing is not worth it before
   that: the Vega 8 shares memory and power with the CPU.
-- He asked for "update model": reimport the FBX, update maps, keep painted work. `load_mesh`
-  already keeps layers by texture set name (`rebuild_sets`); sets that disappear are dropped
-  without warning.
 - Keep `cs_occlusion`, `intersect`, `buried` and the stream in step while both exist.
 - Do not change bake output without the owner's mesh and a check on his OpenGL driver: matching
   maps on Mesa were not enough.
+
+## File > Update model (2026-12-30, src/app/model_update.rs)
+- Re-reads an FBX/OBJ: layers stay with their texture set name, camera, hidden parts and ID
+  sources stay, all mesh maps are baked again.
+- Refuses when an old set name is missing (`Import mesh` still drops it silently), and lists the
+  sets whose old UV triangles are gone.
+- Keeps the old normalization when the two files share geometry, so 3D projections don't shift.
+- Paint is not reprojected: after a UV change it stays where it was in UV space.
+- Part ID colors follow part order, so ID masks on mesh parts can move after adding parts. Vertex
+  color IDs don't.
+- Tests: `model_update` unit tests and `update_model_keeps_the_layers` (ignored, app harness).
+  Not tried by the owner yet.

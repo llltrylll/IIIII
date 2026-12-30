@@ -5840,3 +5840,54 @@ fn parked_surface_maps_release_and_restore_without_visual_changes() {
     views.invalidate_texture_set_binding(1);
     assert!(!views.has_texture_set_binding(1));
 }
+
+/// File > Update model keeps every texture set's layers, refuses to lose a
+/// set, and the result survives saving.
+#[test]
+#[ignore]
+fn update_model_keeps_the_layers() {
+    use crate::app::PainterApp;
+    let mut setup = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
+    setup.device_descriptor = Arc::new(|adapter| wgpu::DeviceDescriptor {
+        label: Some("ui test device"),
+        required_limits: adapter.limits(),
+        ..Default::default()
+    });
+    let mut harness = egui_kittest::Harness::builder()
+        .with_size([1600.0, 1000.0])
+        .with_pixels_per_point(1.0)
+        .with_accessibility_check(false)
+        .wgpu_setup(egui_wgpu::WgpuSetup::CreateNew(setup))
+        .build_eframe(|cc| PainterApp::new(cc).expect("app starts"));
+    harness.run_steps(4);
+    harness.state_mut().test_close_dialogs();
+    let ctx = harness.ctx.clone();
+    harness.state_mut().test_load_mesh(crate::mesh::set_tests::split_plane(), &ctx);
+    harness.run_steps(2);
+    harness.state_mut().test_engine_mut().add_paint_layer(0, None, None, &mut Default::default());
+    let before = harness.state().test_sets();
+    assert_eq!(before.iter().map(|(_, _, layers)| layers.len()).collect::<Vec<_>>(), [2, 1]);
+
+    let said = harness.state_mut().test_update_model(crate::mesh::set_tests::split_plane(), &ctx);
+    assert_eq!(said, None, "the same model has nothing to report");
+    assert!(harness.state().test_baking(), "the maps are baked again");
+    let mut steps = 0;
+    while harness.state().test_baking() && steps < 20_000 {
+        harness.run_steps(1);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        steps += 1;
+    }
+    assert!(!harness.state().test_baking(), "the bake finishes");
+    assert_eq!(harness.state().test_sets(), before);
+
+    // A model without the "Left" and "Right" materials changes nothing.
+    let said = harness.state_mut().test_update_model(crate::mesh::Primitive::Plane.build(), &ctx);
+    assert!(said.is_some_and(|text| text.contains("Left")));
+    assert_eq!(harness.state().test_sets(), before);
+
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/bake_test/ui");
+    std::fs::create_dir_all(&dir).unwrap();
+    harness.state_mut().test_save_and_reopen(&dir.join("updated.mpp"), &ctx).expect("saves and opens");
+    harness.run_steps(2);
+    assert_eq!(harness.state().test_sets(), before);
+}

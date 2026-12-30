@@ -665,6 +665,13 @@ impl PainterApp {
         self.load_mesh(mesh, ctx);
     }
 
+    /// File > Update model, without the file dialog; what it had to say
+    /// (offscreen tests).
+    pub(crate) fn test_update_model(&mut self, mesh: crate::mesh::Mesh, ctx: &egui::Context) -> Option<String> {
+        self.update_model(mesh, ctx);
+        self.update_notice.take()
+    }
+
     /// Changes with every recorded edit (offscreen tests).
     pub(crate) fn test_undo_serial(&self) -> u64 {
         self.undo.state_serial()
