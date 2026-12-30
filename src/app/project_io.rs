@@ -1059,6 +1059,7 @@ impl PainterApp {
             "ao_rays": bs.ao_rays, "ao_distance": bs.ao_distance, "cavity_distance": bs.cavity_distance,
             "thickness_rays": bs.thickness_rays, "thickness_distance": bs.thickness_distance,
             "sky_rays": bs.sky_rays, "sky_cone_deg": bs.sky_cone_deg,
+            "stream_rays": bs.stream_rays,
             "curvature_radius": bs.curvature_radius, "curvature_scale": bs.curvature_scale,
             "edge_threshold": bs.edge_threshold, "edge_max_distance": bs.edge_max_distance,
             "edge_auto": bs.edge_auto, "hard_edge_angle": bs.hard_edge_angle,
@@ -1235,6 +1236,7 @@ impl PainterApp {
         bs.thickness_distance = f(bv, "thickness_distance", bs.thickness_distance);
         bs.sky_rays = bv["sky_rays"].as_u64().map_or(bs.sky_rays, |x| x as u32);
         bs.sky_cone_deg = f(bv, "sky_cone_deg", bs.sky_cone_deg);
+        bs.stream_rays = b(bv, "stream_rays", true);
         bs.curvature_radius = f(bv, "curvature_radius", bs.curvature_radius);
         bs.curvature_scale = f(bv, "curvature_scale", bs.curvature_scale);
         bs.edge_threshold = f(bv, "edge_threshold", bs.edge_threshold);

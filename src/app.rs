@@ -5564,6 +5564,9 @@ impl PainterApp {
             labeled(ui, "AO rays", |ui| ui.add(egui::Slider::new(&mut s.ao_rays, 4..=512)));
             labeled(ui, "Thickness rays", |ui| ui.add(egui::Slider::new(&mut s.thickness_rays, 0..=256)));
             labeled(ui, "Sky rays", |ui| ui.add(egui::Slider::new(&mut s.sky_rays, 0..=256)));
+            ui.checkbox(&mut s.stream_rays, "Faster shadow calculation (new)").on_hover_text(
+                "Same rays, shared differently over the graphics card. Uncheck to use the previous method and compare.",
+            );
             ui.label(
                 egui::RichText::new(format!(
                     "up to {} rays per texel · {:.0}M ray budget at {}²",

@@ -284,6 +284,9 @@ pub struct BakeSettings {
     pub maps: u32,
     /// The custom maps, baked in this order (at most [`MAX_CUSTOM_MAPS`]).
     pub custom: Vec<CustomMap>,
+    /// Walk the occlusion rays with `cs_occlusion_stream`: the same rays and
+    /// maps, shared differently over the GPU's lanes. Off: `cs_occlusion`.
+    pub stream_rays: bool,
 }
 
 /// Every built-in map (a bit per `engine::MAPS` index).
@@ -329,6 +332,7 @@ impl Default for BakeSettings {
             cage_paint: None,
             maps: ALL_MAPS,
             custom: Vec::new(),
+            stream_rays: true,
         };
         s.apply_quality(Quality::Standard);
         s
@@ -2313,6 +2317,11 @@ pub struct GpuBaker {
     pack: (wgpu::ComputePipeline, wgpu::BindGroupLayout),
     custom: (wgpu::ComputePipeline, wgpu::BindGroupLayout),
     cust_smooth: (wgpu::ComputePipeline, wgpu::BindGroupLayout),
+    /// The bake shader, kept to build `occlusion_stream` on first use.
+    module: wgpu::ShaderModule,
+    /// `cs_occlusion_stream`, with the bindings of `occlusion`. Built when
+    /// first asked for, so with the option off it is never compiled.
+    occlusion_stream: std::sync::OnceLock<wgpu::ComputePipeline>,
 }
 
 const TILE: u32 = 256;
@@ -2343,6 +2352,8 @@ fn gl_tile_budget(budget: usize, frame: std::time::Duration) -> usize {
 
 pub struct BakeRun {
     res: u32,
+    /// `BakeSettings::stream_rays`.
+    stream_rays: bool,
     uniform: BakeUniform,
     low: [Tex; 3],
     surf_pos: Tex,
@@ -2760,6 +2771,8 @@ impl GpuBaker {
             pack,
             custom,
             cust_smooth,
+            module,
+            occlusion_stream: std::sync::OnceLock::new(),
         }
     }
 
@@ -3121,6 +3134,7 @@ impl GpuBaker {
             }
         }
         BakeRun {
+            stream_rays: settings.stream_rays,
             res,
             uniform,
             low,
@@ -3151,6 +3165,19 @@ impl GpuBaker {
             postprocess_full_frame_dispatches,
             report,
         }
+    }
+
+    fn occlusion_stream(&self, device: &wgpu::Device) -> &wgpu::ComputePipeline {
+        self.occlusion_stream.get_or_init(|| {
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("cs_occlusion_stream"),
+                layout: Some(&gpu::layout(device, &self.occlusion.1)),
+                module: &self.module,
+                entry_point: Some("cs_occlusion_stream"),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        })
     }
 
     /// Feeds occlusion tiles to the GPU, keeping a bounded number in flight.
@@ -3214,7 +3241,8 @@ impl GpuBaker {
                         (35, v(&run.surf_curv)),
                     ],
                 );
-                Self::dispatch(&mut encoder, &self.occlusion.0, &group, tile_size.min(run.res - x), tile_size.min(run.res - y));
+                let pipeline = if run.stream_rays { self.occlusion_stream(device) } else { &self.occlusion.0 };
+                Self::dispatch(&mut encoder, pipeline, &group, tile_size.min(run.res - x), tile_size.min(run.res - y));
             } else {
                 let (target, settings) = &run.custom[pass as usize - 1];
                 u.cust = *settings;
@@ -4452,6 +4480,78 @@ pub(crate) mod tests {
         for mesh in &meshes {
             let baked = bake(&device, &queue, mesh, &BakeSettings::default(), 1024);
             write_pngs(&baked, &mesh.name.to_lowercase().replace(' ', "_"));
+        }
+    }
+
+    /// Speed work: times one Standard low-poly bake and dumps the raw packed
+    /// maps, so two bakes can be compared texel by texel.
+    /// MP_BENCH_MESH (required), MP_BENCH_RES, MP_BENCH_OUT.
+    #[test]
+    #[ignore]
+    fn bench_bake() {
+        let (_instance, adapter, device, queue) = gpu_with_adapter();
+        let path = std::env::var("MP_BENCH_MESH").expect("set MP_BENCH_MESH to a mesh file");
+        let res = std::env::var("MP_BENCH_RES").ok().and_then(|v| v.parse().ok()).unwrap_or(1024);
+        let mesh = Mesh::load_file(Path::new(&path)).unwrap_or_else(|e| panic!("{path}: {e}"));
+        let gpu_mesh = GpuMesh::new(&device, &mesh);
+        let stream_rays = std::env::var("MP_BENCH_PLAIN").is_err();
+        let settings = BakeSettings { stream_rays, ..Default::default() };
+        let baker = GpuBaker::new_for_adapter(&device, &adapter);
+        // The first run also pays for shader compilation; time the later ones.
+        let mut best = f32::MAX;
+        let mut maps = Vec::new();
+        for _ in 0..3 {
+            let start = std::time::Instant::now();
+            let mut scene = prepare(&mesh, &settings, 0).expect("bake source");
+            let mut run = baker.start_owned(&device, &queue, &gpu_mesh, &mut scene, &settings, res);
+            let ctx = egui::Context::default();
+            let baked = loop {
+                if let Some(maps) = baker.pump(&mut run, &device, &queue, &ctx) {
+                    break maps;
+                }
+                device.poll(wgpu::PollType::wait_indefinitely()).expect("device poll");
+            };
+            device.poll(wgpu::PollType::wait_indefinitely()).expect("device poll");
+            best = best.min(start.elapsed().as_secs_f32());
+            maps = baked.maps.iter().flat_map(|t| read_texture(&device, &queue, t)).collect();
+        }
+        println!("  bench: {res}px best {best:.2}s");
+        if let Ok(out) = std::env::var("MP_BENCH_OUT") {
+            std::fs::write(out, maps).unwrap();
+        }
+    }
+
+    /// `cs_occlusion_stream` only reorders the GPU's work: it must bake the very
+    /// same maps as the plain loops of `cs_occlusion`.
+    #[test]
+    #[ignore]
+    fn bake_stream_rays_match_the_plain_loops() {
+        let (_instance, adapter, device, queue) = gpu_with_adapter();
+        let baker = GpuBaker::new_for_adapter(&device, &adapter);
+        let standard = BakeSettings::default();
+        // No thickness or sky rays, so whole stages of the stream are skipped.
+        let ao_only = BakeSettings { thickness_rays: 0, sky_rays: 0, ..standard.clone() };
+        for prim in [Primitive::MaterialBall, Primitive::Torus] {
+            let mesh = prim.build();
+            let gpu_mesh = GpuMesh::new(&device, &mesh);
+            for base in [&standard, &ao_only] {
+                let bytes = |stream_rays: bool| -> Vec<u8> {
+                    let settings = BakeSettings { stream_rays, ..base.clone() };
+                    let mut scene = prepare(&mesh, &settings, 0).expect("bake source");
+                    let mut run = baker.start_owned(&device, &queue, &gpu_mesh, &mut scene, &settings, 128);
+                    let ctx = egui::Context::default();
+                    let baked = loop {
+                        if let Some(maps) = baker.pump(&mut run, &device, &queue, &ctx) {
+                            break maps;
+                        }
+                        device.poll(wgpu::PollType::wait_indefinitely()).expect("device poll");
+                    };
+                    device.poll(wgpu::PollType::wait_indefinitely()).expect("device poll");
+                    baked.maps.iter().flat_map(|t| read_texture(&device, &queue, t)).collect()
+                };
+                let (stream, plain) = (bytes(true), bytes(false));
+                assert!(stream == plain, "{}: {} thickness rays: maps differ", prim.name(), base.thickness_rays);
+            }
         }
     }
 

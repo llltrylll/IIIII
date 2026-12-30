@@ -1057,6 +1057,315 @@ fn buried(o: vec3<f32>, n: vec3<f32>, seed: u32) -> bool {
     return back * 3u >= BURY_RAYS * 2u;
 }
 
+// ------------------------------------------------------- occlusion, ray stream
+//
+// The same rays as `cs_occlusion`, walked as one stream per texel. An 8x8
+// workgroup runs as one 64-wide wave on GCN, so in the plain loops every lane
+// waits for the slowest lane on every single ray. Here a lane starts its next
+// ray as soon as the current one ends and the wave only waits at the end of a
+// texel. Directions, hit tests, thresholds and the order results add up in are
+// those of `cs_occlusion`, `intersect` and `buried`: keep them in step.
+
+const RAY_AO: u32 = 0u;
+const RAY_THICKNESS: u32 = 1u;
+const RAY_SKY: u32 = 2u;
+const RAY_BURIED: u32 = 3u;
+const RAY_NONE: u32 = 4u;
+
+// Most inner BVH nodes a lane walks before the wave tests leaves. Testing
+// triangles costs the whole wave even for one lane, so lanes gather at their
+// leaves first; the limit keeps those already there from waiting long.
+const STREAM_STEPS: u32 = 4u;
+
+@compute @workgroup_size(8, 8)
+fn cs_occlusion_stream(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let c = vec2<i32>(gid.xy) + vec2<i32>(u.e.xy);
+    if (!in_bounds(c)) {
+        return;
+    }
+    let sp = textureLoad(surf_pos, c, 0);
+    if (sp.w < 0.0) {
+        textureStore(occ_w, c, vec4<f32>(1.0));
+        textureStore(bent_w, c, vec4<f32>(0.5, 1.0, 0.5, 1.0));
+        return;
+    }
+    let p = sp.xyz;
+    let n = safe_normalize(textureLoad(surf_nrm, c, 0).xyz, vec3<f32>(0.0, 1.0, 0.0));
+    let g = safe_normalize(textureLoad(surf_geo, c, 0).xyz, n);
+    let gs = safe_normalize(g + n, g);
+    let lp = textureLoad(low_pos, c, 0).xyz;
+    let texel = texel_size(c, lp);
+    var dpx = footprint(c, vec2<i32>(1, 0), lp);
+    var dpy = footprint(c, vec2<i32>(0, 1), lp);
+    dpx -= n * dot(n, dpx);
+    dpy -= n * dot(n, dpy);
+    let bias = clamp(texel * 0.25, 1e-5, 4e-3);
+    let tri_size = textureLoad(surf_curv, c, 0).g;
+    let geo_part = textureLoad(surf_geo, c, 0).w;
+    let seed = world_seed(p);
+    let shift_ao = rand2(seed);
+    let shift_th = rand2(seed ^ 0x1b873593u);
+    let shift_sky = rand2(seed ^ 0xcc9e2d51u);
+    let shift_bury = rand2(seed ^ 0x85ebca6bu);
+
+    fold_reach = min(max(texel * 1.5, tri_size), u.b.y * 0.1);
+    fold_n = n;
+    fold_part = select(NONE, u32(geo_part), geo_part >= 0.0);
+    fold_triangle = NONE;
+    if (u.d.w > 0.5) {
+        let source_tangent = textureLoad(low_tan, c, 0);
+        if (abs(source_tangent.w) > 1.5) {
+            fold_triangle = u32(abs(source_tangent.w) + 0.5) - 2u;
+        }
+    }
+    let flags = u32(u.g.w + 0.5);
+    early_hit_distance = select(u.b.z, u.b.y, (flags & 8u) != 0u);
+
+    let ao_n = u32(u.b.x);
+    let th_n = u32(u.b.w);
+    let th_d = max(u.c.x, 1e-4);
+    let sky_n = u32(u.c.y);
+    var open = 0.0;
+    var cav_open = 0.0;
+    var bent = vec3<f32>(0.0);
+    var acc = 0.0;
+    var sky_open = 0.0;
+    var back = 0u;
+    var inside = false;
+
+    // The kind of the ray being walked, and the next index of that kind.
+    var kind = RAY_AO;
+    var next = 0u;
+    var walking = false;
+    var ro = vec3<f32>(0.0);
+    var rd = vec3<f32>(0.0);
+    var inv = vec3<f32>(0.0);
+    var any_hit = false;
+    var hit_t = 0.0;
+    var hit_tri = NONE;
+    var stack: array<u32, 64>;
+    var depth = 0u;
+    var ni = 0u;
+    var test = true;
+
+    loop {
+        if (!walking) {
+            var tmax = 1e6;
+            while (!walking && kind != RAY_NONE) {
+                if (kind == RAY_AO) {
+                    if (next < ao_n) {
+                        let r = hammersley(next, ao_n, shift_ao);
+                        let j = rand2(seed ^ (next * 0x02e5be93u + 17u)) - 0.5;
+                        ro = p + dpx * j.x + dpy * j.y + gs * bias;
+                        rd = above(cosine_dir(n, r), gs);
+                        tmax = u.b.y;
+                        walking = true;
+                        next += 1u;
+                    } else {
+                        early_hit_distance = 0.0;
+                        fold_reach = 0.0;
+                        fold_triangle = NONE;
+                        kind = RAY_THICKNESS;
+                        next = 0u;
+                    }
+                } else if (kind == RAY_THICKNESS) {
+                    if (next < th_n) {
+                        let r = hammersley(next, th_n, shift_th);
+                        rd = above(cosine_dir(-n, r), -gs);
+                        ro = p - gs * bias;
+                        tmax = th_d;
+                        walking = true;
+                        next += 1u;
+                    } else {
+                        kind = RAY_SKY;
+                        next = 0u;
+                    }
+                } else if (kind == RAY_SKY) {
+                    if (next < sky_n) {
+                        let r = hammersley(next, sky_n, shift_sky);
+                        next += 1u;
+                        rd = cone_dir(vec3<f32>(0.0, 1.0, 0.0), u.c.z, r);
+                        if (!(dot(rd, n) <= 0.0 || dot(rd, gs) <= 0.0)) {
+                            ro = p + gs * bias;
+                            walking = true;
+                        }
+                    } else {
+                        // Only a texel that reads open can change by turning
+                        // out to be buried.
+                        kind = select(RAY_NONE, RAY_BURIED, ao_n > 0u && (open > 0.0 || cav_open > 0.0));
+                        next = 0u;
+                    }
+                } else if (next < BURY_RAYS) {
+                    rd = cone_dir(n, 0.0, hammersley(next, BURY_RAYS, shift_bury));
+                    ro = p + gs * bias;
+                    walking = true;
+                    next += 1u;
+                } else {
+                    kind = RAY_NONE;
+                }
+            }
+            if (!walking) {
+                break;
+            }
+            any_hit = kind == RAY_SKY;
+            hit_t = tmax;
+            hit_tri = NONE;
+            let dd = select(rd, vec3<f32>(1e-9), abs(rd) < vec3<f32>(1e-9));
+            inv = 1.0 / dd;
+            depth = 0u;
+            ni = 0u;
+            test = true;
+        }
+
+        // `intersect`, taken apart: first the inner nodes, up to a leaf.
+        var leaf_first = 0u;
+        var leaf_count = 0u;
+        for (var step = 0u; step < STREAM_STEPS; step++) {
+            let a = nodes[ni * 2u];
+            let b = nodes[ni * 2u + 1u];
+            var enter = true;
+            if (test) {
+                let t0 = (a.xyz - ro) * inv;
+                let t1 = (b.xyz - ro) * inv;
+                let tmn = min(t0, t1);
+                let tmx = max(t0, t1);
+                let tn = max(max(tmn.x, tmn.y), max(tmn.z, 0.0));
+                let tf = min(min(tmx.x, tmx.y), min(tmx.z, hit_t));
+                enter = tn <= tf;
+            }
+            test = true;
+            let first = bitcast<u32>(a.w);
+            let count = bitcast<u32>(b.w);
+            if (enter && count > 0u) {
+                leaf_first = first;
+                leaf_count = count;
+                break;
+            }
+            if (enter) {
+                let tl = box_entry(first, ro, inv, hit_t);
+                let tr = box_entry(first + 1u, ro, inv, hit_t);
+                if (tl < MISS && tr < MISS) {
+                    if (depth < STACK) {
+                        stack[depth] = select(first, first + 1u, tl <= tr);
+                        depth += 1u;
+                    }
+                    ni = select(first + 1u, first, tl <= tr);
+                    test = false;
+                    continue;
+                }
+                if (tl < MISS || tr < MISS) {
+                    ni = select(first + 1u, first, tl < MISS);
+                    test = false;
+                    continue;
+                }
+            }
+            if (depth == 0u) {
+                walking = false;
+                break;
+            }
+            depth -= 1u;
+            ni = stack[depth];
+        }
+
+        // Then the leaf's triangles.
+        if (leaf_count > 0u) {
+            var done = false;
+            for (var i = 0u; i < leaf_count; i++) {
+                let ti = leaf_first + i;
+                let v0 = tri_position(ti, 0u);
+                let e1 = tri_position(ti, 1u) - v0;
+                let e2 = tri_position(ti, 2u) - v0;
+                let pv = cross(rd, e2);
+                let det = dot(e1, pv);
+                if (abs(det) < 1e-14) {
+                    continue;
+                }
+                let idet = 1.0 / det;
+                let s = ro - v0;
+                let bu = dot(s, pv) * idet;
+                if (bu < -BARY_EPS || bu > 1.0 + BARY_EPS) {
+                    continue;
+                }
+                let q = cross(s, e1);
+                let bv = dot(rd, q) * idet;
+                if (bv < -BARY_EPS || bu + bv > 1.0 + BARY_EPS) {
+                    continue;
+                }
+                let t = dot(e2, q) * idet;
+                if (t > 0.0 && t < fold_reach && bake_triangles[ti].metadata[0] == fold_part) {
+                    if (fold_triangle == NONE || shares_fold_edge(ti)) {
+                        let gn = safe_normalize(cross(e1, e2), fold_n);
+                        if (dot(select(gn, -gn, dot(gn, rd) > 0.0), fold_n) > FOLD_COS) {
+                            continue;
+                        }
+                    }
+                }
+                if (t > 0.0 && t < hit_t) {
+                    hit_t = t;
+                    hit_tri = ti;
+                    if (any_hit || (early_hit_distance > 0.0 && t <= early_hit_distance)) {
+                        done = true;
+                        break;
+                    }
+                }
+            }
+            if (done || depth == 0u) {
+                walking = false;
+            } else {
+                depth -= 1u;
+                ni = stack[depth];
+            }
+        }
+        if (walking) {
+            continue;
+        }
+
+        // Add the finished ray up.
+        let missed = hit_tri == NONE;
+        if (kind == RAY_AO) {
+            if (missed) {
+                open += 1.0;
+                cav_open += 1.0;
+                bent += rd;
+            } else if (hit_t > u.b.z) {
+                cav_open += 1.0;
+            }
+        } else if (kind == RAY_THICKNESS) {
+            acc += select(hit_t, th_d, missed);
+        } else if (kind == RAY_SKY) {
+            if (missed) {
+                sky_open += 1.0;
+            }
+        } else {
+            if (!missed) {
+                let v0 = tri_position(hit_tri, 0u);
+                let face = cross(tri_position(hit_tri, 1u) - v0, tri_position(hit_tri, 2u) - v0);
+                if (dot(face, face) > 1e-30 && dot(face, rd) > 0.0) {
+                    back += 1u;
+                }
+            }
+            if (back * 3u >= BURY_RAYS * 2u) {
+                inside = true;
+                kind = RAY_NONE;
+            } else if ((back + BURY_RAYS - next) * 3u < BURY_RAYS * 2u) {
+                kind = RAY_NONE;
+            }
+        }
+    }
+
+    var ao = select(1.0, open / f32(ao_n), ao_n > 0u);
+    var cavity = select(1.0, cav_open / f32(ao_n), ao_n > 0u);
+    if (inside) {
+        ao = 0.0;
+        cavity = 0.0;
+    }
+    let bent_n = safe_normalize(bent, n);
+    let thickness = select(1.0, acc / (f32(th_n) * th_d), th_n > 0u);
+    let sky = select(1.0, sky_open / f32(sky_n), sky_n > 0u);
+    textureStore(occ_w, c, vec4<f32>(ao, cavity, thickness, sky));
+    textureStore(bent_w, c, vec4<f32>(bent_n * 0.5 + 0.5, 1.0));
+}
+
 // ------------------------------------------------------------------ curvature
 
 fn interior(c: vec2<i32>) -> bool {
