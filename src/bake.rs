@@ -2036,6 +2036,7 @@ pub struct BakeReport {
     pub custom: Vec<u32>,
     /// Loaded from the bake cache instead of baked.
     pub from_cache: bool,
+    timing: Arc<BakeTiming>,
     started: Instant,
     gpu_seconds: AtomicU32,
     finished: AtomicBool,
@@ -2045,7 +2046,28 @@ pub struct BakeReport {
     filled_texels: AtomicU32,
 }
 
+/// Where a bake's time went, for the diagnostics. Seconds from the start as
+/// f32 bits, zero until reached (and for cached bakes).
+#[derive(Default)]
+struct BakeTiming {
+    surface_done: AtomicU32,
+    rays_done: AtomicU32,
+    ray_frames: AtomicU32,
+    ray_dispatches: AtomicU32,
+}
+
 impl BakeReport {
+    pub fn timing_lines(&self) -> String {
+        let t = &self.timing;
+        format!(
+            "surface_done_seconds={:.2}\nray_tracing_done_seconds={:.2}\nray_tracing_ui_frames={}\nray_tracing_dispatches={}\n",
+            f32::from_bits(t.surface_done.load(Ordering::Relaxed)),
+            f32::from_bits(t.rays_done.load(Ordering::Relaxed)),
+            t.ray_frames.load(Ordering::Relaxed),
+            t.ray_dispatches.load(Ordering::Relaxed),
+        )
+    }
+
     /// Share of the islands' texels filled from the nearest surface (their rays missed).
     pub fn filled_percent(&self) -> Option<f32> {
         if !self.finished() {
@@ -2081,6 +2103,7 @@ impl BakeReport {
             baked: (self.baked & !(1 << 0)) | (ao_report.baked & (1 << 0)),
             custom: self.custom.clone(),
             from_cache: ao_report.from_cache,
+            timing: ao_report.timing.clone(),
             started: ao_report.started.clone(),
             gpu_seconds: AtomicU32::new(ao_report.gpu_seconds.load(Ordering::Relaxed)),
             finished: AtomicBool::new(ao_report.finished.load(Ordering::Acquire)),
@@ -2108,6 +2131,7 @@ impl BakeReport {
             baked: self.baked,
             custom: self.custom.clone(),
             from_cache: self.from_cache,
+            timing: self.timing.clone(),
             started: self.started.clone(),
             gpu_seconds: AtomicU32::new(self.gpu_seconds.load(Ordering::Relaxed)),
             finished: AtomicBool::new(self.finished.load(Ordering::Acquire)),
@@ -2181,6 +2205,7 @@ impl BakeReport {
             baked: v["baked"].as_u64().map_or(ALL_MAPS, |b| b as u32),
             custom: v["custom"].as_array().map_or(Vec::new(), |a| a.iter().filter_map(|x| x.as_u64()).map(|x| x as u32).collect()),
             from_cache: true,
+            timing: Arc::default(),
             started: Instant::now(),
             gpu_seconds: AtomicU32::new(f("gpu_seconds")?.to_bits()),
             finished: AtomicBool::new(true),
@@ -2338,12 +2363,12 @@ const MAX_IN_FLIGHT: usize = 3;
 const DILATE: u32 = 16;
 
 /// OpenGL shares the integrated GPU with the viewport: the tiles the next frame
-/// may submit, from how long the last one took. Aims at about 30 frames a
-/// second while baking, without leaving a fast GPU idle.
+/// may submit, from how long the last one took. Aims at about 16 frames a
+/// second while baking: fewer viewport redraws leave more of the GPU to the bake.
 fn gl_tile_budget(budget: usize, frame: std::time::Duration) -> usize {
-    if frame > std::time::Duration::from_millis(40) {
+    if frame > std::time::Duration::from_millis(66) {
         (budget - budget.div_ceil(4)).max(GL_MIN_TILES)
-    } else if frame < std::time::Duration::from_millis(36) {
+    } else if frame < std::time::Duration::from_millis(56) {
         (budget + 1).min(GL_MAX_TILES)
     } else {
         budget
@@ -3083,6 +3108,7 @@ impl GpuBaker {
             baked: settings.baked_maps(),
             custom: settings.baked_custom().iter().map(|c| c.id).collect(),
             from_cache: false,
+            timing: Arc::default(),
             // Measure the entire GPU-side bake pipeline from the first buffer
             // upload, not merely from after the initial UV/surface submission.
             started,
@@ -3092,6 +3118,12 @@ impl GpuBaker {
             missed_texels: AtomicU32::new(0),
             filled_texels: AtomicU32::new(0),
         });
+        {
+            let report = report.clone();
+            queue.on_submitted_work_done(move || {
+                report.timing.surface_done.store(report.started.elapsed().as_secs_f32().to_bits(), Ordering::Relaxed);
+            });
+        }
         {
             let report = report.clone();
             let rb = readback.clone();
@@ -3199,6 +3231,9 @@ impl GpuBaker {
         // scheduling frames while a bake is active so queue completion callbacks
         // progress there; never call device.poll from a background thread.
         ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        if run.next_tile < run.tiles.len() {
+            run.report.timing.ray_frames.fetch_add(1, Ordering::Relaxed);
+        }
         // OpenGL paces its tiles by frame time (`gl_tile_budget`). Vulkan keeps
         // 256² tiles and a fixed queue for throughput.
         if self.is_gl {
@@ -3218,6 +3253,19 @@ impl GpuBaker {
             let [x, y, pass] = run.tiles[run.next_tile];
             submitted += 1;
             run.next_tile += 1;
+            // OpenGL: side-by-side occlusion tiles the frame's budget covers go
+            // out as one dispatch. Each dispatch waits for its slowest rays
+            // before the next can start, leaving the rest of the GPU idle.
+            let mut width = tile_size;
+            while self.is_gl
+                && pass == 0
+                && already_in_flight + submitted < max_in_flight
+                && run.tiles.get(run.next_tile) == Some(&[x + width, y, 0])
+            {
+                width += tile_size;
+                submitted += 1;
+                run.next_tile += 1;
+            }
             let mut u = run.uniform;
             u.e = [x as f32, y as f32, 0.0, run.next_tile as f32];
             if pass == 0 {
@@ -3242,7 +3290,8 @@ impl GpuBaker {
                     ],
                 );
                 let pipeline = if run.stream_rays { self.occlusion_stream(device) } else { &self.occlusion.0 };
-                Self::dispatch(&mut encoder, pipeline, &group, tile_size.min(run.res - x), tile_size.min(run.res - y));
+                Self::dispatch(&mut encoder, pipeline, &group, width.min(run.res - x), tile_size.min(run.res - y));
+                run.report.timing.ray_dispatches.fetch_add(1, Ordering::Relaxed);
             } else {
                 let (target, settings) = &run.custom[pass as usize - 1];
                 u.cust = *settings;
@@ -3272,9 +3321,12 @@ impl GpuBaker {
             run.in_flight.fetch_add(submitted, Ordering::AcqRel);
             queue.submit([encoder.finish()]);
             let (in_flight, done, ctx) = (run.in_flight.clone(), run.done_tiles.clone(), ctx.clone());
+            let (report, all) = (run.report.clone(), run.tiles.len());
             queue.on_submitted_work_done(move || {
                 in_flight.fetch_sub(submitted, Ordering::AcqRel);
-                done.fetch_add(submitted, Ordering::AcqRel);
+                if done.fetch_add(submitted, Ordering::AcqRel) + submitted == all {
+                    report.timing.rays_done.store(report.started.elapsed().as_secs_f32().to_bits(), Ordering::Relaxed);
+                }
                 ctx.request_repaint();
             });
         }
@@ -3499,7 +3551,7 @@ pub(crate) mod tests {
     fn gl_tile_budget_follows_the_frame_time() {
         let ms = std::time::Duration::from_millis;
         assert_eq!(gl_tile_budget(4, ms(16)), 5);
-        assert_eq!(gl_tile_budget(4, ms(38)), 4);
+        assert_eq!(gl_tile_budget(4, ms(60)), 4);
         assert_eq!(gl_tile_budget(8, ms(76)), 6);
         assert_eq!(gl_tile_budget(GL_MIN_TILES, ms(200)), GL_MIN_TILES);
         assert_eq!(gl_tile_budget(GL_MAX_TILES, ms(16)), GL_MAX_TILES);
@@ -4514,6 +4566,7 @@ pub(crate) mod tests {
             device.poll(wgpu::PollType::wait_indefinitely()).expect("device poll");
             best = best.min(start.elapsed().as_secs_f32());
             maps = baked.maps.iter().flat_map(|t| read_texture(&device, &queue, t)).collect();
+            print!("{}", run.report.timing_lines());
         }
         println!("  bench: {res}px best {best:.2}s");
         if let Ok(out) = std::env::var("MP_BENCH_OUT") {
@@ -5034,6 +5087,7 @@ mod vertex_color_id_source_tests {
             baked,
             custom: vec![4, 7],
             from_cache: false,
+            timing: Default::default(),
             started: Instant::now(),
             gpu_seconds: AtomicU32::new(1.25f32.to_bits()),
             finished: AtomicBool::new(true),

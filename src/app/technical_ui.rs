@@ -654,7 +654,7 @@ impl PainterApp {
         let bake = self.engine.bake_report.as_ref().map_or_else(
             || "No completed bake report for the active Texture Set.".to_string(),
             |report| format!(
-                "report_scope=last_completed_bake_for_active_texture_set\nreport_texture_set_index={}\nreport_texture_set_name={}\nsource={}\ntriangles={}\nparts={}\nfeature_edges={}\nresolution={}\nrays_per_texel={}\nfrom_cache={}\nelapsed_seconds={:?}\nprep_seconds={:.6}\nmissed_percent={:?}\nfilled_percent={:?}\nbaked_map_mask={:#010x}\n",
+                "report_scope=last_completed_bake_for_active_texture_set\nreport_texture_set_index={}\nreport_texture_set_name={}\nsource={}\ntriangles={}\nparts={}\nfeature_edges={}\nresolution={}\nrays_per_texel={}\nfrom_cache={}\nelapsed_seconds={:?}\nprep_seconds={:.6}\n{}missed_percent={:?}\nfilled_percent={:?}\nbaked_map_mask={:#010x}\n",
                 self.sets.active,
                 active_set_name,
                 report.source,
@@ -666,6 +666,7 @@ impl PainterApp {
                 report.from_cache,
                 report.seconds(),
                 report.prep_seconds,
+                report.timing_lines(),
                 report.missed_percent(),
                 report.filled_percent(),
                 report.baked,

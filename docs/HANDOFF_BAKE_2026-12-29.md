@@ -20,7 +20,7 @@ The owner reported that shadow calculation regressed.
   owner then saw banded shadows inside the anubis head.
 The builds of `7c4d433` and `ceff939` were deleted at the owner's request.
 
-## Faster ray loop (2026-12-30, awaiting the owner's numbers)
+## Faster ray loop (2026-12-30)
 - `cs_occlusion_stream` in bake.wgsl: the rays of `cs_occlusion`, one stream per texel. A lane
   starts its next ray as soon as one ends, and lanes gather at BVH leaves before triangles are
   tested, so a 64-wide wave waits far less.
@@ -28,12 +28,26 @@ The builds of `7c4d433` and `ceff939` were deleted at the owner's request.
   `cs_occlusion`, which is unchanged.
 - Maps are byte-identical to the plain loops on llvmpipe, OpenGL and Vulkan
   (`bake_stream_rays_match_the_plain_loops`).
-- Speed is not proven. On llvmpipe (8 lanes, CPU) it is about 10-15% slower. A wave64 cost model
-  gave about 1.6-2x on ray traversal; the model is an estimate, not a measurement.
+- The owner reports about 30-40% faster on Vega 8 (OpenGL). His snapshot of that build showed
+  23.9 s for one 2K set.
+
+## Keeping the GPU busy (2026-12-30, awaiting the owner's numbers)
+- The owner saw low GPU usage. On OpenGL, side-by-side occlusion tiles of a frame now go out as
+  one dispatch, so the GPU drains once per batch instead of once per 64x64 tile.
+- `gl_tile_budget` aims at 56-66 ms frames instead of 36-40 ms. An earlier, stronger pacing
+  change (945cda0, 70-100 ms) was reverted: he saw lag and no gain. Revert if he reports lag.
+- Diagnostics > BAKE REPORT now shows surface_done_seconds, ray_tracing_done_seconds,
+  ray_tracing_ui_frames and ray_tracing_dispatches. Use them before tuning further.
+- Not measured on his GPU. llvmpipe shows no change in time; maps are unchanged.
+- The `--ignored` GPU bake tests fail on llvmpipe OpenGL for their own device setup
+  (Rgba32Float not renderable); run them with WGPU_BACKEND=vulkan.
 
 ## Next task
-- Compare the owner's bake times with the option on and off (Vega 8, OpenGL). If it is not
-  faster there, remove `cs_occlusion_stream` and the option. If it is, keep one of the two.
+- Read the four timing lines from his next snapshot. Hybrid CPU tracing is not worth it before
+  that: the Vega 8 shares memory and power with the CPU.
+- He asked for "update model": reimport the FBX, update maps, keep painted work. `load_mesh`
+  already keeps layers by texture set name (`rebuild_sets`); sets that disappear are dropped
+  without warning.
 - Keep `cs_occlusion`, `intersect`, `buried` and the stream in step while both exist.
 - Do not change bake output without the owner's mesh and a check on his OpenGL driver: matching
   maps on Mesa were not enough.
