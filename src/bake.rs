@@ -735,12 +735,65 @@ fn uv_draw_order_cancellable(
 }
 
 /// GPU-ready bake source.
+/// Where `cs_occlusion_stream` keeps each ray's pending nodes (see the stack
+/// functions in bake.wgsl), decided by the tree it walks.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum RayStack {
+    /// Two 16-bit node indices to a word.
+    Packed = 1,
+    /// One index to a word, for trees too large to pack.
+    Wide = 2,
+    /// Too deep for the stream: the plain loops and their private stacks.
+    Plain = 0,
+}
+
+impl RayStack {
+    /// `STREAM_STACK` in bake.wgsl.
+    const DEPTH: u32 = 32;
+
+    fn for_tree(nodes: &[crate::bvh::Node]) -> Self {
+        // Children always follow their parent, so one forward pass will do.
+        let mut depth = vec![0u32; nodes.len()];
+        let mut deepest = 0;
+        for (i, n) in nodes.iter().enumerate() {
+            if n.count == 0 {
+                let below = depth[i] + 1;
+                for child in [n.first as usize, n.first as usize + 1] {
+                    if let Some(d) = depth.get_mut(child) {
+                        *d = below;
+                        deepest = deepest.max(below);
+                    }
+                }
+            }
+        }
+        if deepest > Self::DEPTH {
+            RayStack::Plain
+        } else if nodes.len() <= 1 << 16 {
+            RayStack::Packed
+        } else {
+            RayStack::Wide
+        }
+    }
+}
+
+/// The bake shader with the stream's stack one node index to a word.
+fn wide_stack_source(source: &str) -> String {
+    let (head, rest) = source.split_once("// stack:packed").expect("the packed stack");
+    let (_, tail) = rest.split_once("// stack:end").expect("its end");
+    format!(
+        "{head}var<workgroup> ray_stack: array<u32, 2048>;\n\
+         fn stack_put(lane: u32, depth: u32, node: u32) {{ ray_stack[depth * 64u + lane] = node; }}\n\
+         fn stack_get(lane: u32, depth: u32) -> u32 {{ return ray_stack[depth * 64u + lane]; }}\n{tail}"
+    )
+}
+
 pub struct PreparedScene {
     /// Baking the low poly alone: the curvature (1/length) from which its
     /// surface counts as an edge. 0 for high polys (curvature scale and edge
     /// threshold decide).
     edge_seed_curvature: f32,
     nodes: Vec<[f32; 4]>,
+    ray_stack: RayStack,
     bake_vertices: Vec<BakeVertex>,
     bake_triangles: Vec<BakeTriangle>,
     /// Three true edge-neighbors per BVH triangle. Empty for high-poly sources.
@@ -1974,6 +2027,7 @@ pub fn prepare_cancellable(
 
     check_prepare_cancelled(cancel)?;
     Ok(PreparedScene {
+        ray_stack: RayStack::for_tree(&bvh_nodes),
         nodes,
         bake_vertices,
         bake_triangles,
@@ -2063,18 +2117,21 @@ struct BakeTiming {
     ray_frames: AtomicU32,
     ray_dispatches: AtomicU32,
     ray_tiles: AtomicU32,
+    /// The `RayStack` that traced them.
+    ray_stack: AtomicU32,
 }
 
 impl BakeReport {
     pub fn timing_lines(&self) -> String {
         let t = &self.timing;
         format!(
-            "surface_done_seconds={:.2}\nray_tracing_done_seconds={:.2}\nray_tracing_ui_frames={}\nray_tracing_dispatches={}\nray_tracing_tiles={}\n",
+            "surface_done_seconds={:.2}\nray_tracing_done_seconds={:.2}\nray_tracing_ui_frames={}\nray_tracing_dispatches={}\nray_tracing_tiles={}\nray_stack={}\n",
             f32::from_bits(t.surface_done.load(Ordering::Relaxed)),
             f32::from_bits(t.rays_done.load(Ordering::Relaxed)),
             t.ray_frames.load(Ordering::Relaxed),
             t.ray_dispatches.load(Ordering::Relaxed),
             t.ray_tiles.load(Ordering::Relaxed),
+            ["plain", "packed", "wide"][t.ray_stack.load(Ordering::Relaxed).min(2) as usize],
         )
     }
 
@@ -2352,11 +2409,15 @@ pub struct GpuBaker {
     pack: (wgpu::ComputePipeline, wgpu::BindGroupLayout),
     custom: (wgpu::ComputePipeline, wgpu::BindGroupLayout),
     cust_smooth: (wgpu::ComputePipeline, wgpu::BindGroupLayout),
-    /// The bake shader, kept to build `occlusion_stream` on first use.
+    /// The bake shader and its source, kept to build the streams on first use.
     module: wgpu::ShaderModule,
+    source: String,
     /// `cs_occlusion_stream`, with the bindings of `occlusion`. Built when
     /// first asked for, so with the option off it is never compiled.
-    occlusion_stream: std::sync::OnceLock<wgpu::ComputePipeline>,
+    /// `None` once the graphics card has refused the shader.
+    occlusion_stream: std::sync::OnceLock<Option<wgpu::ComputePipeline>>,
+    /// The same for `RayStack::Wide`.
+    occlusion_stream_wide: std::sync::OnceLock<Option<wgpu::ComputePipeline>>,
 }
 
 const TILE: u32 = 256;
@@ -2387,8 +2448,8 @@ fn gl_tile_budget(budget: usize, frame: std::time::Duration) -> usize {
 
 pub struct BakeRun {
     res: u32,
-    /// `BakeSettings::stream_rays`.
-    stream_rays: bool,
+    /// `Plain` when `BakeSettings::stream_rays` is off or the tree is too deep.
+    ray_stack: RayStack,
     uniform: BakeUniform,
     low: [Tex; 3],
     surf_pos: Tex,
@@ -2807,7 +2868,9 @@ impl GpuBaker {
             custom,
             cust_smooth,
             module,
+            source: bake_source,
             occlusion_stream: std::sync::OnceLock::new(),
+            occlusion_stream_wide: std::sync::OnceLock::new(),
         }
     }
 
@@ -3150,6 +3213,8 @@ impl GpuBaker {
             });
         }
 
+        let ray_stack = if settings.stream_rays { scene.ray_stack } else { RayStack::Plain };
+        report.timing.ray_stack.store(ray_stack as u32, Ordering::Relaxed);
         let uv_occlusion_tiles = uv_tiles.len();
         report.timing.ray_tiles.store(uv_occlusion_tiles as u32, Ordering::Relaxed);
         let mut tiles: Vec<[u32; 3]> = uv_tiles.iter().map(|&[x, y]| [x, y, 0]).collect();
@@ -3177,7 +3242,7 @@ impl GpuBaker {
             }
         }
         BakeRun {
-            stream_rays: settings.stream_rays,
+            ray_stack,
             res,
             uniform,
             low,
@@ -3210,17 +3275,45 @@ impl GpuBaker {
         }
     }
 
-    fn occlusion_stream(&self, device: &wgpu::Device) -> &wgpu::ComputePipeline {
-        self.occlusion_stream.get_or_init(|| {
+    /// The stream pipeline for `stack`, or `None` if this card will not build
+    /// it: the plain loops then do the baking instead of the app failing.
+    fn occlusion_stream(&self, device: &wgpu::Device, stack: RayStack) -> Option<&wgpu::ComputePipeline> {
+        let build = |module: &wgpu::ShaderModule| {
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some("cs_occlusion_stream"),
                 layout: Some(&gpu::layout(device, &self.occlusion.1)),
-                module: &self.module,
+                module,
                 entry_point: Some("cs_occlusion_stream"),
-                compilation_options: Default::default(),
+                // Every stack slot is written before it is read.
+                compilation_options: wgpu::PipelineCompilationOptions { zero_initialize_workgroup_memory: false, ..Default::default() },
                 cache: None,
             })
+        };
+        let slot = if stack == RayStack::Wide { &self.occlusion_stream_wide } else { &self.occlusion_stream };
+        slot.get_or_init(|| {
+            use std::future::Future;
+            let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+            let (pipeline, invalid) = crate::graph::runtime::validation_scope(device, || {
+                if stack == RayStack::Wide {
+                    build(&gpu::shader(device, "bake wide stack", &wide_stack_source(&self.source)))
+                } else {
+                    build(&self.module)
+                }
+            });
+            let mut pop = std::pin::pin!(internal.pop());
+            let refused = match pop.as_mut().poll(&mut std::task::Context::from_waker(std::task::Waker::noop())) {
+                std::task::Poll::Ready(Some(e)) => Some(e.to_string()),
+                _ => None,
+            };
+            match invalid.or(refused) {
+                Some(e) => {
+                    eprintln!("ray stream refused, using the plain loops: {e}");
+                    None
+                }
+                None => Some(pipeline),
+            }
         })
+        .as_ref()
     }
 
     /// Feeds occlusion tiles to the GPU, keeping a bounded number in flight.
@@ -3300,7 +3393,15 @@ impl GpuBaker {
                         (35, v(&run.surf_curv)),
                     ],
                 );
-                let pipeline = if run.stream_rays { self.occlusion_stream(device) } else { &self.occlusion.0 };
+                let stream = match run.ray_stack {
+                    RayStack::Plain => None,
+                    stack => self.occlusion_stream(device, stack),
+                };
+                if stream.is_none() && run.ray_stack != RayStack::Plain {
+                    run.ray_stack = RayStack::Plain;
+                    run.report.timing.ray_stack.store(RayStack::Plain as u32, Ordering::Relaxed);
+                }
+                let pipeline = stream.unwrap_or(&self.occlusion.0);
                 Self::dispatch(&mut encoder, pipeline, &group, width.min(run.res - x), tile_size.min(run.res - y));
                 run.report.timing.ray_dispatches.fetch_add(1, Ordering::Relaxed);
             } else {
@@ -4599,10 +4700,11 @@ pub(crate) mod tests {
             let mesh = prim.build();
             let gpu_mesh = GpuMesh::new(&device, &mesh);
             for base in [&standard, &ao_only] {
-                let bytes = |stream_rays: bool| -> Vec<u8> {
-                    let settings = BakeSettings { stream_rays, ..base.clone() };
+                let bytes = |stack: RayStack| -> Vec<u8> {
+                    let settings = BakeSettings { stream_rays: stack != RayStack::Plain, ..base.clone() };
                     let mut scene = prepare(&mesh, &settings, 0).expect("bake source");
                     let mut run = baker.start_owned(&device, &queue, &gpu_mesh, &mut scene, &settings, 128);
+                    run.ray_stack = stack;
                     let ctx = egui::Context::default();
                     let baked = loop {
                         if let Some(maps) = baker.pump(&mut run, &device, &queue, &ctx) {
@@ -4613,10 +4715,33 @@ pub(crate) mod tests {
                     device.poll(wgpu::PollType::wait_indefinitely()).expect("device poll");
                     baked.maps.iter().flat_map(|t| read_texture(&device, &queue, t)).collect()
                 };
-                let (stream, plain) = (bytes(true), bytes(false));
-                assert!(stream == plain, "{}: {} thickness rays: maps differ", prim.name(), base.thickness_rays);
+                let plain = bytes(RayStack::Plain);
+                for stack in [RayStack::Packed, RayStack::Wide] {
+                    assert!(bytes(stack) == plain, "{}: {} thickness rays: {stack:?} maps differ", prim.name(), base.thickness_rays);
+                }
             }
         }
+    }
+
+    /// A card that will not build the stream still bakes, with the plain loops.
+    #[test]
+    #[ignore]
+    fn bake_stream_falls_back_when_the_card_refuses() {
+        let (_instance, adapter, device, queue) = gpu_with_adapter();
+        let mut baker = GpuBaker::new_for_adapter(&device, &adapter);
+        // Stand in for a refusal: an entry point the pipeline cannot find.
+        baker.source = baker.source.replace("fn cs_occlusion_stream(", "fn cs_missing(");
+        let mesh = Primitive::Torus.build();
+        let gpu_mesh = GpuMesh::new(&device, &mesh);
+        let settings = BakeSettings::default();
+        let mut scene = prepare(&mesh, &settings, 0).expect("bake source");
+        let mut run = baker.start_owned(&device, &queue, &gpu_mesh, &mut scene, &settings, 128);
+        run.ray_stack = RayStack::Wide;
+        let ctx = egui::Context::default();
+        while baker.pump(&mut run, &device, &queue, &ctx).is_none() {
+            device.poll(wgpu::PollType::wait_indefinitely()).expect("device poll");
+        }
+        assert_eq!(run.ray_stack, RayStack::Plain);
     }
 
     /// What one bake's projection found per texel: inside an island, the low

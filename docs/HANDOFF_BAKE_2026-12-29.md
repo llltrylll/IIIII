@@ -91,3 +91,26 @@ frames, about 3 per frame. The owner's goal is 10 s with no quality loss.
 Next: he runs the same bake with "Material Painter (Vulkan).exe" (already in
 the package). The disk cache key does not include the backend, so he clears
 the bake cache first.
+
+## Ray stack in groupshared memory (2026-12-31)
+
+The owner rejected Vulkan (very laggy on his machine for everything), so the
+Vulkan test above is dropped: OpenGL stays the target.
+
+Found by compiling `cs_occlusion_stream` for gfx9/raven with RADV (null
+winsys, `RADV_FORCE_FAMILY=raven`, pipeline statistics): 148 VGPRs, so one
+wave per SIMD, with 64 of them being the private stack. Changed: the stack is
+now `var<workgroup>` (32 levels, two 16-bit node indices per word, 4 KB):
+84 VGPRs, three waves, 1665 instructions against 2308. Trees over 65536 nodes
+use one index per word (8 KB); trees deeper than 32, or a card that refuses
+the shader, use the plain loops. The report prints `ray_stack=`.
+
+Checked here (llvmpipe): 512px maps byte-identical to the previous build on
+Vulkan and OpenGL (plain and stacked-UV meshes); packed, wide and plain agree;
+unit and GPU bake tests pass.
+
+Not measured on the owner's GPU, and his driver's compiler is not RADV.
+Compare with his last report: ray part 17.44 s, elapsed 17.81 s (goal 10 s).
+If there is no gain or an artifact appears, unticking "Faster shadow
+calculation (new)" returns to the plain loops. Not expected to gain much on
+NVIDIA, Intel or RDNA; untested there.

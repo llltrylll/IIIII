@@ -1077,8 +1077,29 @@ const RAY_NONE: u32 = 4u;
 // leaves first; the limit keeps those already there from waiting long.
 const STREAM_STEPS: u32 = 4u;
 
+// The stream's pending nodes live in groupshared memory, not registers. As a
+// private array of 64 they left a Vega 8 room for one wave per SIMD, which then
+// sat waiting on memory; out of the registers it fits three. A tree deeper
+// than this many levels uses the plain loops instead.
+const STREAM_STACK: u32 = 32u;
+// Lane `lane` owns word `lane` of every row of 64, two node indices to a word.
+// stack:packed
+var<workgroup> ray_stack: array<u32, 1024>;
+fn stack_put(lane: u32, depth: u32, node: u32) {
+    let at = (depth >> 1u) * 64u + lane;
+    let shift = (depth & 1u) * 16u;
+    ray_stack[at] = (ray_stack[at] & ~(0xffffu << shift)) | (node << shift);
+}
+fn stack_get(lane: u32, depth: u32) -> u32 {
+    return (ray_stack[(depth >> 1u) * 64u + lane] >> ((depth & 1u) * 16u)) & 0xffffu;
+}
+// stack:end
+
 @compute @workgroup_size(8, 8)
-fn cs_occlusion_stream(@builtin(global_invocation_id) gid: vec3<u32>) {
+fn cs_occlusion_stream(
+    @builtin(global_invocation_id) gid: vec3<u32>,
+    @builtin(local_invocation_index) lane: u32,
+) {
     let c = vec2<i32>(gid.xy) + vec2<i32>(u.e.xy);
     if (!in_bounds(c)) {
         return;
@@ -1143,7 +1164,6 @@ fn cs_occlusion_stream(@builtin(global_invocation_id) gid: vec3<u32>) {
     var any_hit = false;
     var hit_t = 0.0;
     var hit_tri = NONE;
-    var stack: array<u32, 64>;
     var depth = 0u;
     var ni = 0u;
     var test = true;
@@ -1245,8 +1265,8 @@ fn cs_occlusion_stream(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let tl = box_entry(first, ro, inv, hit_t);
                 let tr = box_entry(first + 1u, ro, inv, hit_t);
                 if (tl < MISS && tr < MISS) {
-                    if (depth < STACK) {
-                        stack[depth] = select(first, first + 1u, tl <= tr);
+                    if (depth < STREAM_STACK) {
+                        stack_put(lane, depth, select(first, first + 1u, tl <= tr));
                         depth += 1u;
                     }
                     ni = select(first + 1u, first, tl <= tr);
@@ -1264,7 +1284,7 @@ fn cs_occlusion_stream(@builtin(global_invocation_id) gid: vec3<u32>) {
                 break;
             }
             depth -= 1u;
-            ni = stack[depth];
+            ni = stack_get(lane, depth);
         }
 
         // Then the leaf's triangles.
@@ -1313,7 +1333,7 @@ fn cs_occlusion_stream(@builtin(global_invocation_id) gid: vec3<u32>) {
                 walking = false;
             } else {
                 depth -= 1u;
-                ni = stack[depth];
+                ni = stack_get(lane, depth);
             }
         }
         if (walking) {
