@@ -504,6 +504,47 @@ fn undo_redo_roundtrip() {
     println!("  {} steps undone and redone: {:?}", n, undo.undo.iter().map(|e| e.label.as_str()).collect::<Vec<_>>());
 }
 
+/// Duplicating a folder copies what is inside it into the copy, at every
+/// depth, and leaves the original folder as it was.
+#[test]
+#[ignore]
+fn duplicate_folder_keeps_the_copies_inside_the_copy() {
+    use crate::undo::UndoStack;
+
+    let rs = render_state();
+    let mesh = crate::mesh::Primitive::RoundedCube.build();
+    let gpu_mesh = GpuMesh::new(&rs.device, &mesh);
+    let mut engine = Engine::new(&rs, &gpu_mesh, (mesh.bounds_min, mesh.bounds_max), 64);
+    let mut undo = UndoStack::default();
+
+    // Bottom to top: a layer and a folder with its own layer, both inside an
+    // outer folder.
+    let outer = engine.add_folder(0, None, "Outer".into(), &mut undo);
+    let outer_id = engine.layers[outer].id;
+    engine.add_paint_layer(0, Some(outer_id), Some("A".into()), &mut undo);
+    let inner = engine.add_folder(1, Some(outer_id), "Inner".into(), &mut undo);
+    let inner_id = engine.layers[inner].id;
+    engine.add_paint_layer(1, Some(inner_id), Some("B".into()), &mut undo);
+    let names = |e: &Engine| e.layers.iter().map(|l| l.name.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&engine), ["A", "B", "Inner", "Outer"]);
+    let before: Vec<_> = engine.layers.iter().map(|l| (l.id, l.parent)).collect();
+
+    let outer = engine.index_of(outer_id).unwrap();
+    let top = engine.duplicate_layer(outer, &mut undo).unwrap();
+    assert_eq!(names(&engine), ["A", "B", "Inner", "Outer", "A", "B", "Inner", "Outer copy"]);
+    assert_eq!(top, 7);
+    assert_eq!(engine.block(top), 4..8, "the copy holds its own layers");
+    assert_eq!(engine.block(3), 0..4, "the original is untouched");
+    let after: Vec<_> = engine.layers.iter().map(|l| (l.id, l.parent)).collect();
+    assert_eq!(&after[..4], &before[..]);
+    assert_eq!(engine.layers[5].parent, Some(engine.layers[6].id), "nested layers follow their own folder");
+    assert_eq!(engine.layers[6].parent, Some(engine.layers[7].id));
+    assert_eq!(engine.layers[7].parent, None);
+
+    engine.undo(&mut undo);
+    assert_eq!(engine.layers.iter().map(|l| (l.id, l.parent)).collect::<Vec<_>>(), before);
+}
+
 /// Every built-in export template, in every format, from a baked and
 /// painted rounded cube: files exist, decode, have the right size and
 /// channel count, and padding fills the space between UV islands.

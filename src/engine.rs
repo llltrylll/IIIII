@@ -3865,21 +3865,16 @@ impl Engine {
     /// Duplicates a layer (a folder with everything inside) above itself;
     /// returns the copy's index.
     pub fn duplicate_layer(&mut self, idx: usize, undo: &mut UndoStack) -> Option<usize> {
-        let src = self.layers.get(idx)?;
-        let label = format!("Duplicate {}", src.name);
-        let block = self.block(idx);
+        let label = format!("Duplicate {}", self.layers.get(idx)?.name);
+        // A folder sits above its contents, so every copy must exist before
+        // the parents inside the block can be pointed at the new ids.
+        let mut copies = self.copy_layer_block(idx)?;
+        let top = copies.last_mut()?;
+        top.name = format!("{} copy", top.name);
         self.commit_props(undo);
         undo.begin_group(label);
-        let mut new_ids: HashMap<u64, u64> = HashMap::new();
         let mut at = idx + 1;
-        for i in block {
-            let copy = self.copy_layer(i);
-            new_ids.insert(self.layers[i].id, copy.id);
-            let mut copy = copy;
-            copy.parent = self.layers[i].parent.map(|p| *new_ids.get(&p).unwrap_or(&p));
-            if i == idx {
-                copy.name = format!("{} copy", copy.name);
-            }
+        for copy in copies {
             let label = format!("Duplicate {}", copy.name);
             at = self.insert_layer(at, copy, undo, label) + 1;
         }
