@@ -3874,7 +3874,8 @@ impl Engine {
         self.commit_props(undo);
         undo.begin_group(label);
         let mut at = idx + 1;
-        for copy in copies {
+        for mut copy in copies {
+            Self::attach_thumb(&self.rs, &mut copy);
             let label = format!("Duplicate {}", copy.name);
             at = self.insert_layer(at, copy, undo, label) + 1;
         }
@@ -3989,9 +3990,10 @@ impl Engine {
         let images = src.images.clone();
         self.queue.submit([encoder.finish()]);
         let id = self.new_id();
-        let mut layer = Layer { id, name, visible, opacity, blend, content, mask, disabled_channels, parent, images, thumb: None };
-        Self::attach_thumb(&self.rs, &mut layer);
-        layer
+        // No thumbnail yet: it is registered when the copy enters the stack. A
+        // copy kept in the clipboard would leak the registration when replaced,
+        // and would keep showing the old texture after a paste resamples it.
+        Layer { id, name, visible, opacity, blend, content, mask, disabled_channels, parent, images, thumb: None }
     }
 
     /// Moves a layer so it ends up where layer `to` is now (index-based, for

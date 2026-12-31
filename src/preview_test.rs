@@ -545,6 +545,35 @@ fn duplicate_folder_keeps_the_copies_inside_the_copy() {
     assert_eq!(engine.layers.iter().map(|l| (l.id, l.parent)).collect::<Vec<_>>(), before);
 }
 
+/// Clipboard copies hold no thumbnail registration (dropping them would leak
+/// it); the pasted or duplicated layer gets one for its own texture.
+#[test]
+#[ignore]
+fn copied_layers_get_thumbnails_only_in_the_stack() {
+    use crate::undo::UndoStack;
+
+    let rs = render_state();
+    let mesh = crate::mesh::Primitive::RoundedCube.build();
+    let gpu_mesh = GpuMesh::new(&rs.device, &mesh);
+    let bounds = (mesh.bounds_min, mesh.bounds_max);
+    let mut engine = Engine::new(&rs, &gpu_mesh, bounds, 64);
+    let mut other = Engine::new(&rs, &gpu_mesh, bounds, 32);
+    let mut undo = UndoStack::default();
+    let mut channels: [Option<(u32, Vec<u8>)>; crate::engine::CHANNELS] = Default::default();
+    channels[0] = Some((64, vec![200; 64 * 64 * 4]));
+    engine.add_paint_layer_from(0, None, "Painted".into(), channels, &mut undo);
+    assert!(engine.layers[0].thumb.is_some());
+
+    let copies = engine.copy_layer_block(0).unwrap();
+    assert!(copies.iter().all(|l| l.thumb.is_none()));
+    let ids = other.insert_layers_resampled(0, None, copies, "Paste".into(), &mut undo);
+    let pasted = &other.layers[other.index_of(ids[0]).unwrap()];
+    assert!(pasted.thumb.is_some());
+
+    let top = engine.duplicate_layer(0, &mut undo).unwrap();
+    assert!(engine.layers[top].thumb.is_some_and(|t| Some(t) != engine.layers[0].thumb));
+}
+
 /// Every built-in export template, in every format, from a baked and
 /// painted rounded cube: files exist, decode, have the right size and
 /// channel count, and padding fills the space between UV islands.
