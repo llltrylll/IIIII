@@ -81,3 +81,13 @@ differently than before.
 
 Next: read `ray_tracing_tiles` against `ray_tracing_ui_frames`; a few tiles per
 frame means the pacing budget is stuck low.
+
+### Owner result for the finer tree (2026-12-30 23:42, Vega 8, OpenGL)
+
+anubis, 31,633 triangles, 2048: elapsed 17.81 s (was 19.78), ray part
+17.44 s (was 18.12, about 4% less: below the estimate). 998 ray tiles over 347
+frames, about 3 per frame. The owner's goal is 10 s with no quality loss.
+
+Next: he runs the same bake with "Material Painter (Vulkan).exe" (already in
+the package). The disk cache key does not include the backend, so he clears
+the bake cache first.
