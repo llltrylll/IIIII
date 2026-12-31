@@ -1845,9 +1845,12 @@ pub fn prepare_cancellable(
     // Baking needs node bounds and triangle order, not a second CPU triangle
     // array. Build those directly from the source indices.
     check_prepare_cancelled(cancel)?;
-    let (bvh_nodes, bvh_order) = Bvh::build_ordered(&positions, &indices);
+    let (bvh_nodes, bvh_order) = Bvh::build_for_bake(&positions, &indices);
     check_prepare_cancelled(cancel)?;
     let low_only = settings.high_poly.is_none();
+    // Which stacked face ends up on a texel follows the draw order, so it
+    // comes from the same tree as before the rays got their finer one.
+    let draw_order = if low_only { Bvh::build_ordered(&positions, &indices).1 } else { Vec::new() };
     let fold_neighbors = if low_only {
         fold_neighbors_cancellable(&positions, &indices, &bvh_order, cancel)?
     } else {
@@ -1938,14 +1941,19 @@ pub fn prepare_cancellable(
     // other part. f32 holds slots exactly below 2^24.
     let low_corners = if settings.high_poly.is_none() && bvh_order.len() < (1 << 24) - 2 {
         let mut corners = Vec::with_capacity(bvh_order.len() * 3);
-        for (i, slot) in uv_draw_order_cancellable(low, &bvh_order, &raster, cancel)?.into_iter().enumerate() {
+        let mut slot_of = vec![0u32; bvh_order.len()];
+        for (slot, &t) in bvh_order.iter().enumerate() {
+            slot_of[t as usize] = slot as u32;
+        }
+        for (i, drawn) in uv_draw_order_cancellable(low, &draw_order, &raster, cancel)?.into_iter().enumerate() {
             if i.is_multiple_of(8192) {
                 check_prepare_cancelled(cancel)?;
             }
-            let t = bvh_order[slot as usize];
+            let t = draw_order[drawn as usize];
             if !raster.contains(&t) {
                 continue;
             }
+            let slot = slot_of[t as usize];
             for &i in &low.indices[t as usize * 3..t as usize * 3 + 3] {
                 let mut v = low.vertices[i as usize];
                 v.tangent[3] = (slot as f32 + 2.0).copysign(v.tangent[3]);
@@ -2054,17 +2062,19 @@ struct BakeTiming {
     rays_done: AtomicU32,
     ray_frames: AtomicU32,
     ray_dispatches: AtomicU32,
+    ray_tiles: AtomicU32,
 }
 
 impl BakeReport {
     pub fn timing_lines(&self) -> String {
         let t = &self.timing;
         format!(
-            "surface_done_seconds={:.2}\nray_tracing_done_seconds={:.2}\nray_tracing_ui_frames={}\nray_tracing_dispatches={}\n",
+            "surface_done_seconds={:.2}\nray_tracing_done_seconds={:.2}\nray_tracing_ui_frames={}\nray_tracing_dispatches={}\nray_tracing_tiles={}\n",
             f32::from_bits(t.surface_done.load(Ordering::Relaxed)),
             f32::from_bits(t.rays_done.load(Ordering::Relaxed)),
             t.ray_frames.load(Ordering::Relaxed),
             t.ray_dispatches.load(Ordering::Relaxed),
+            t.ray_tiles.load(Ordering::Relaxed),
         )
     }
 
@@ -3141,6 +3151,7 @@ impl GpuBaker {
         }
 
         let uv_occlusion_tiles = uv_tiles.len();
+        report.timing.ray_tiles.store(uv_occlusion_tiles as u32, Ordering::Relaxed);
         let mut tiles: Vec<[u32; 3]> = uv_tiles.iter().map(|&[x, y]| [x, y, 0]).collect();
         // Custom targets must be initialized over the complete image: their
         // exported pixels outside UV islands are deliberately zero.

@@ -60,3 +60,24 @@ The builds of `7c4d433` and `ceff939` were deleted at the owner's request.
   color IDs don't.
 - Tests: `model_update` unit tests and `update_model_keeps_the_layers` (ignored, app harness).
   Not tried by the owner yet.
+
+## Finer ray tree (2026-12-30, evening)
+
+Changed: the bake uploads `Bvh::build_for_bake` (leaves of up to 2 triangles,
+was 4). Shader unchanged. Picking and cage trees unchanged. The UV draw order
+of stacked faces still comes from `Bvh::build_ordered`, so the same face wins
+each texel as before. The report gains `ray_tracing_tiles`.
+
+Checked here (llvmpipe): 512px maps byte-identical to f5816e5 on Vulkan and
+OpenGL, on the synthetic mesh and on a stacked-UV variant; unit and GPU bake
+tests pass. Ray time on llvmpipe did not change. A count of node and triangle
+tests says about 40% fewer triangle tests for 8% more nodes; a 64-lane wave
+model says 5-25% less ray time, depending on the cost of a triangle test.
+
+Not measured on the owner's GPU. Compare with his f5816e5 report: anubis,
+31,633 triangles, 2048, ray_tracing_done_seconds 18.88, elapsed 19.78. If it is
+not faster, set BAKE_MAX_LEAF to 4. Coincident triangles may resolve ties
+differently than before.
+
+Next: read `ray_tracing_tiles` against `ray_tracing_ui_frames`; a few tiles per
+frame means the pacing budget is stuck low.

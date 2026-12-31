@@ -32,6 +32,9 @@ pub struct Hit {
 
 const BINS: usize = 12;
 const MAX_LEAF: u32 = 4;
+/// The bake's rays walk a finer tree: on the GPU a triangle test costs more
+/// than one more node, and leaves of two test about 40% fewer triangles.
+const BAKE_MAX_LEAF: u32 = 2;
 // The GPU ray traversals use a fixed 64-node stack. Capping tree depth here
 // leaves headroom for pending sibling nodes without ever dropping a subtree.
 const MAX_GPU_TRAVERSAL_DEPTH: u32 = 48;
@@ -104,7 +107,7 @@ impl Bvh {
             let p2 = Vec3::from_array(mesh.vertices[triangle[2] as usize].pos);
             bounds.push(TriangleBounds { min: p0.min(p1).min(p2), max: p0.max(p1).max(p2) });
         }
-        let (nodes, order) = Self::build_bounds(bounds);
+        let (nodes, order) = Self::build_bounds(bounds, MAX_LEAF);
         let mut tris = Vec::with_capacity(order.len());
         for &triangle in &order {
             let base = triangle as usize * 3;
@@ -128,7 +131,7 @@ impl Bvh {
             let p2 = Vec3::from_array(mesh.vertices[mesh.indices[base + 2] as usize].pos);
             bounds.push(TriangleBounds { min: p0.min(p1).min(p2), max: p0.max(p1).max(p2) });
         }
-        let (nodes, mut order) = Self::build_bounds(bounds);
+        let (nodes, mut order) = Self::build_bounds(bounds, MAX_LEAF);
         for local in &mut order {
             *local = ids[*local as usize];
         }
@@ -148,7 +151,7 @@ impl Bvh {
             .iter()
             .map(|t| TriangleBounds { min: t[0].min(t[1]).min(t[2]), max: t[0].max(t[1]).max(t[2]) })
             .collect();
-        let (nodes, order) = Self::build_bounds(bounds);
+        let (nodes, order) = Self::build_bounds(bounds, MAX_LEAF);
         let ordered_tris = order.iter().map(|&i| tris[i as usize]).collect();
         Bvh { nodes, order, tris: ordered_tris }
     }
@@ -157,15 +160,25 @@ impl Bvh {
     /// Baking needs these for GPU packing, not a second CPU copy of every
     /// triangle in BVH order.
     pub fn build_ordered(positions: &[Vec3], indices: &[u32]) -> (Vec<Node>, Vec<u32>) {
-        let n = indices.len() / 3;
-        let mut bounds = Vec::with_capacity(n);
+        Self::build_bounds(Self::indexed_bounds(positions, indices), MAX_LEAF)
+    }
+
+    /// `build_ordered` with the smaller leaves the GPU bake rays walk. Its
+    /// triangle order differs, so anything that must keep the usual order (the
+    /// draw order of stacked UVs) takes it from `build_ordered`.
+    pub fn build_for_bake(positions: &[Vec3], indices: &[u32]) -> (Vec<Node>, Vec<u32>) {
+        Self::build_bounds(Self::indexed_bounds(positions, indices), BAKE_MAX_LEAF)
+    }
+
+    fn indexed_bounds(positions: &[Vec3], indices: &[u32]) -> Vec<TriangleBounds> {
+        let mut bounds = Vec::with_capacity(indices.len() / 3);
         for tri in indices.chunks_exact(3) {
             let p0 = positions[tri[0] as usize];
             let p1 = positions[tri[1] as usize];
             let p2 = positions[tri[2] as usize];
             bounds.push(TriangleBounds { min: p0.min(p1).min(p2), max: p0.max(p1).max(p2) });
         }
-        Self::build_bounds(bounds)
+        bounds
     }
 
     /// Builds a traversable BVH directly from indexed positions. Only the
@@ -181,13 +194,13 @@ impl Bvh {
         Bvh { nodes, order, tris }
     }
 
-    fn build_bounds(bounds: Vec<TriangleBounds>) -> (Vec<Node>, Vec<u32>) {
+    fn build_bounds(bounds: Vec<TriangleBounds>, max_leaf: u32) -> (Vec<Node>, Vec<u32>) {
         let n = bounds.len();
         if n == 0 {
             return (Vec::new(), Vec::new());
         }
         let mut order: Vec<u32> = (0..n as u32).collect();
-        let mut nodes = Vec::with_capacity(2 * n / MAX_LEAF as usize + 1);
+        let mut nodes = Vec::with_capacity(2 * n / max_leaf as usize + 1);
         nodes.push(Node { min: Vec3::ZERO, max: Vec3::ZERO, first: 0, count: n as u32 });
         let mut stack = vec![(0usize, 0u32)];
 
@@ -205,7 +218,7 @@ impl Bvh {
             }
             nodes[ni].min = lo;
             nodes[ni].max = hi;
-            if count as u32 <= MAX_LEAF || depth >= MAX_GPU_TRAVERSAL_DEPTH {
+            if count as u32 <= max_leaf || depth >= MAX_GPU_TRAVERSAL_DEPTH {
                 continue;
             }
 
@@ -494,7 +507,7 @@ mod tests {
                 }
             })
             .collect();
-        let (nodes, mut order) = Bvh::build_bounds(bounds);
+        let (nodes, mut order) = Bvh::build_bounds(bounds, MAX_LEAF);
         let depth = maximum_tree_depth(&nodes);
         assert!(
             depth <= MAX_GPU_TRAVERSAL_DEPTH,
