@@ -8,18 +8,24 @@ This file is updated as the review advances.
 Revisão do programa inteiro, área por área. Cada achado fica registrado aqui. Um achado só
 vira correção depois de conferido no código.
 
+A partir de F6 o pedido do dono foi **só procurar e anotar**; as correções ficam para depois.
+
 Até agora:
-- **Corrigido:** duplicar uma pasta criava uma pasta vazia (as cópias ficavam na original).
-- **Corrigido:** cada Ctrl+C numa camada pintada deixava uma textura presa na memória de vídeo.
-- **Anotado, não mexido:** os mapas de bake ocupam 112 MiB de vídeo por texture set, mesmo
-  nos que não estão abertos.
+- **Corrigido:** duplicar uma pasta criava uma pasta vazia (F1).
+- **Corrigido:** cada Ctrl+C numa camada pintada deixava uma textura presa na memória de vídeo (F2).
+- **Corrigido:** o controle "Blend sharpness" (Tri-planar) não fazia nada (F4).
+- **Corrigido:** no OpenGL, um texture set não selecionado podia recompor com a imagem do Fill errada (F5).
+- **Por corrigir, mais importante:** o trabalho recuperado depois de um travamento fica sem cópia
+  em disco até 10 edições (F6).
+- **Por corrigir:** o autosave roda travando a janela a cada 10 edições (F7).
+- **Anotado:** os demais (F3, F8 a F15) estão abaixo.
 
 ## Progress
 
 | Area | Main files | Lines (approx.) | Status |
 |---|---|---|---|
-| A. Painting, layers, masks, compositing | `engine.rs`, `engine/thumbs.rs`, painting shaders, `brushes.rs` | 11k | in progress: `engine.rs` read |
-| B. Saving, loading, undo, data safety | `undo.rs`, `app/project_io.rs`, `app/texture_sets.rs`, `spp/`, `library.rs` | 11k | pending |
+| A. Painting, layers, masks, compositing | `engine.rs`, `engine/thumbs.rs`, painting shaders, `brushes.rs` | 11k | done |
+| B. Saving, loading, undo, data safety | `undo.rs`, `app/project_io.rs`, `app/texture_sets.rs`, `spp/`, `library.rs` | 11k | in progress: `undo.rs`, `project_io.rs`, `model_update.rs`, `texture_sets.rs` read |
 | C. UI shell, input, masks UI, selection | `app.rs`, `app/*` panels, `polyfill.rs`, `select.rs` | 11k | pending |
 | D. Viewport, post, path tracer, textures | `viewport.rs`, `post.rs`, `raytrace.rs`, `gpu.rs`, `textures.rs` | 9k | pending |
 | E. Material graph and presets | `graph/`, `presets.rs`, graph and shader UI | 11k | pending |
@@ -57,6 +63,66 @@ per set at 2048. `release_inactive_working_set` does not release them, so a bake
 holds 672 MiB of maps, about half of the app's own GPU estimate (1.35 GB). On an integrated GPU
 this is system RAM. A fix needs a CPU-side copy (or the bake cache) to restore them on a set
 switch, so it is a design change, not a patch.
+
+### F4 · medium · `fixed 7500d2c` · "Blend sharpness" had no effect
+`Engine::layer_uniform` wrote the fill's tri-planar sharpness into `gx[2]` and then assigned the
+whole `gx` vector, so the shader always got 0 and used exponent 1. Saved fills now render with
+their stored value (default 4): axis seams look sharper than before; setting 1 gives the old look.
+Covered by `triplanar_blend_sharpness_changes_the_fill`.
+
+### F5 · high · `fixed 5351597` · Parked texture sets composited wrong on OpenGL
+`fs_layer_gl_core` and `fs_layer_gl_extra` derived the output UV from the position map, which is
+1x1 for a parked set that samples no surface data. UV-projected fill images (and per-part
+variation) were then read at the wrong place: 48,858 of 65,536 bytes differed in the test
+`parked_sets_composite_uv_fills_like_active_ones` (run it with `WGPU_BACKEND=gl`). Export
+composites a parked set only when it is dirty, so by reading the code a wrong result could also
+reach exported files (not tested).
+
+### F6 · high · `confirmed` by reading · Recovered work has no disk copy for 10 edits
+`open_project_prepared` deletes the recovery file as soon as it is opened. The autosave marker
+stays equal to the undo serial, so `autosave_if_due` writes nothing until `autosave_every`
+(default 10) new edits. A second crash before that loses the recovered work. Possible fix: delete
+the old recovery file only after this session has written its own autosave or a real save.
+
+### F7 · medium · `confirmed` by reading, not timed · Autosave blocks the window
+`autosave_if_due` calls `write_project` on the UI thread: every painted texture of every set is
+read back from the GPU, compressed and written, by default every 10 edits, right after a stroke is
+released. Expect a periodic freeze that grows with texture sets and layers. Workaround for the
+owner: Edit > Preferences…, raise "Every" or turn autosave off (then there is no crash recovery).
+
+### F8 · low · `confirmed` by reading · History limit drops the wrong redo step
+`UndoStack::enforce_limits` uses `redo.pop()`, which removes the step that would be redone next,
+not the farthest one; later redo steps then apply without it. Needs pending redo steps and a
+lowered history budget.
+
+### F9 · low · `confirmed` by reading · "Black mask" is forgotten on reopen
+`Mask::black_base` is not saved. After reopening a project, a mask layer added to an untouched
+black mask starts as Multiply instead of Add, so it appears to do nothing.
+
+### F10 · low · `confirmed` by reading · A new project starts as "modified"
+`NewProject` records the saved marker before `load_mesh` bumps the settings serial, so the title
+shows `*` and closing asks to save an untouched project.
+
+### F11 · low · `reported` · Save is not flushed to disk
+`write_project` renames the temporary file over the project without `sync_all`. A power cut just
+after saving could leave a damaged file.
+
+### F12 · low · `reported` · A load that fails halfway keeps the old file path
+If `open_project_prepared` fails after the mesh was replaced, `project_path` still names the
+previous project, so Ctrl+S would overwrite it with a partial document. Payloads are validated
+first, so this needs a disk read error.
+
+### F13 · low · `reported`, not tested · Smart-mask thumbnails of hidden layers
+`fs_mask_source` sizes its UV from the mesh maps while the thumbnail renders at 512, so a mask
+that is not cached (hidden layer) would show a crop.
+
+### F14 · low · `confirmed` by reading · Large mask blur differs at 4096
+The blur kernel is capped at 64 texels each side. At 4096 (scale 2) a radius above 32 is cut
+short, so the mask does not match the 2048 look.
+
+### F15 · low · `reported` · Recovery files accumulate
+Every launch leaves an `autosave-<pid>.lock`, and only the newest stale autosave is ever offered;
+older ones stay in the data folder.
 
 ## Automated pass
 
