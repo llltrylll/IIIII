@@ -124,6 +124,27 @@ short, so the mask does not match the 2048 look.
 Every launch leaves an `autosave-<pid>.lock`, and only the newest stale autosave is ever offered;
 older ones stay in the data folder.
 
+### F16 · low · `reported` · No fallback where float render targets are missing
+The fill-variation noise cache (`R32Float`) and the bake UV pass (`Rgba32Float`) are created as
+render targets without a fallback. On an OpenGL driver where wgpu does not report them as
+renderable, both are validation errors, which wgpu turns into a panic. Seen in the test
+environment (software OpenGL); the likely cause is a driver that does not list the float
+color-buffer extension. The owner's machine bakes, so it is not affected today; it matters for a
+hardware change.
+
+## GPU tests on OpenGL (software renderer)
+
+The full `--ignored` suite was **not** completed on OpenGL (it stalled in a live bake preview test
+and was stopped), so OpenGL results here are partial. Three failures were examined:
+
+- `emission_paints_glows_and_exports`: test mistake, not an app bug. The test fills the brush
+  uniform with the `NEAR`/`FAR` constants while the camera projection uses `OrbitCam::clip_planes()`.
+  OpenGL compares linear depth, so the Screen brush paints nothing in the test. With the camera's
+  planes (what the app passes) it passes. It fails the same way before this review's fixes. Other
+  GPU tests that build the uniform by hand have the same mistake.
+- `layer_thumbnails` and `fill_variation_noise_cache_matches_inline_and_invalidates_on_change`:
+  the F16 validation errors, in code the fixes did not touch.
+
 ## Automated pass
 
 `cargo clippy` with the `correctness`, `suspicious` and `perf` groups over the whole program and
