@@ -25,7 +25,7 @@ Até agora:
 | Area | Main files | Lines (approx.) | Status |
 |---|---|---|---|
 | A. Painting, layers, masks, compositing | `engine.rs`, `engine/thumbs.rs`, painting shaders, `brushes.rs` | 11k | done |
-| B. Saving, loading, undo, data safety | `undo.rs`, `app/project_io.rs`, `app/texture_sets.rs`, `spp/`, `library.rs` | 11k | in progress: `undo.rs`, `project_io.rs`, `model_update.rs`, `texture_sets.rs` read |
+| B. Saving, loading, undo, data safety | `undo.rs`, `app/project_io.rs`, `app/texture_sets.rs`, `spp/`, `library.rs` | 11k | done (`spp/jp2.rs` and the test fixture are not reachable from the app and were not read) |
 | C. UI shell, input, masks UI, selection | `app.rs`, `app/*` panels, `polyfill.rs`, `select.rs` | 11k | pending |
 | D. Viewport, post, path tracer, textures | `viewport.rs`, `post.rs`, `raytrace.rs`, `gpu.rs`, `textures.rs` | 9k | pending |
 | E. Material graph and presets | `graph/`, `presets.rs`, graph and shader UI | 11k | pending |
@@ -131,6 +131,36 @@ renderable, both are validation errors, which wgpu turns into a panic. Seen in t
 environment (software OpenGL); the likely cause is a driver that does not list the float
 color-buffer extension. The owner's machine bakes, so it is not affected today; it matters for a
 hardware change.
+
+### F17 · high · `confirmed` by reading · A smart material with a black mask comes back fully white
+A black mask is a black paint base; generators and mask layers added to it use **Add**. Saving a
+smart material drops the paint, and applying it always creates a **white** base
+(`app/smart_io.rs`, `apply_smart`). White plus Add is white everywhere, so the whole mask is lost
+and the layer covers the entire model. Where: right-click a layer or folder in Layers → Save as
+smart material; apply from the shelf's Smart materials.
+
+### F18 · low · `confirmed` by reading · Deleting from the shelf has no confirmation
+"Delete" on a saved smart material and "Delete download" on a library material (shelf right-click)
+remove the files at once, with no undo.
+
+### F19 · low · `confirmed` by reading · `.spp` import can discard edits
+Opening a `.mpaint` checks that the document did not change while it loaded; the Substance
+Painter import (`app/spp_open.rs`) does not, so edits made while it reads are replaced.
+
+### F20 · low · `reported` · `.spp` import ignores per-mesh layer limits silently
+Layers limited to some meshes (geometry mask) are rebuilt without the limit, and the import report
+does not say so.
+
+### F21 · low · `reported` · A damaged `.spp` can abort the app
+`spp/assbin.rs` allocates from the face count read from the file before checking it.
+
+### F22 · low · `confirmed` by reading · Library thumbnails are never released
+Every thumbnail scrolled past in File > Asset library stays as a 256 px GPU texture until the app
+closes (about 256 KB each; the catalogs hold thousands).
+
+### F23 · low · `confirmed` by reading · A switched-off channel can come back through undo
+"Channels" switches (Project panel) are stored per layer. Undoing an older layer action restores a
+layer with its old flags, so that layer writes the channel again although it shows as off.
 
 ## GPU tests on OpenGL (software renderer)
 
