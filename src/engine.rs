@@ -5555,7 +5555,9 @@ impl Engine {
         let (lo, hi) = self.bounds;
         u.bmin = [lo.x, lo.y, lo.z, 0.0];
         u.bsize = [hi.x - lo.x, hi.y - lo.y, hi.z - lo.z, 0.0];
-        u.gx = [self.edge_max, self.res as f32, 0.0, 0.0];
+        // gx[2] is the fill's tri-planar sharpness, set above.
+        u.gx[0] = self.edge_max;
+        u.gx[1] = self.res as f32;
         u
     }
 

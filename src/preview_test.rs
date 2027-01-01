@@ -545,6 +545,47 @@ fn duplicate_folder_keeps_the_copies_inside_the_copy() {
     assert_eq!(engine.layers.iter().map(|l| (l.id, l.parent)).collect::<Vec<_>>(), before);
 }
 
+/// A grain image for fill-layer regressions.
+fn grain_fill_image(engine: &mut Engine) -> crate::engine::FillImage {
+    use image::ImageEncoder;
+    let mut png = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut png)
+        .write_image(&crate::textures::TEXTURES[0].render(256), 256, 256, image::ExtendedColorType::L8)
+        .unwrap();
+    engine.decode_fill_image("grain.png".into(), Arc::new(png)).unwrap()
+}
+
+/// The tri-planar "Blend sharpness" slider changes how the three axes blend.
+#[test]
+#[ignore]
+fn triplanar_blend_sharpness_changes_the_fill() {
+    use crate::engine::{FillParams, Projection};
+    use crate::undo::UndoStack;
+
+    let rs = render_state();
+    let mesh = crate::mesh::Primitive::RoundedCube.build();
+    let gpu_mesh = GpuMesh::new(&rs.device, &mesh);
+    let mut composite = |sharpness: f32| {
+        let mut engine = Engine::new(&rs, &gpu_mesh, (mesh.bounds_min, mesh.bounds_max), 128);
+        let mut undo = UndoStack::default();
+        let img = grain_fill_image(&mut engine);
+        let fill = FillParams {
+            projection: Projection::Triplanar,
+            tri_sharpness: sharpness,
+            tiling: 2.0,
+            ..FillParams::default()
+        };
+        let idx = engine.add_fill_layer(0, None, "Tri".into(), fill, &mut undo);
+        engine.set_fill_image(idx, 0, Some(img), &mut undo);
+        engine.composite();
+        read_texture(&rs.device, &rs.queue, engine.final_tex(0))
+    };
+    let soft = composite(1.0);
+    let sharp = composite(16.0);
+    let changed = soft.iter().zip(&sharp).filter(|(a, b)| a.abs_diff(**b) > 4).count();
+    assert!(changed > 100, "blend sharpness changed only {changed} bytes");
+}
+
 /// Clipboard copies hold no thumbnail registration (dropping them would leak
 /// it); the pasted or duplicated layer gets one for its own texture.
 #[test]

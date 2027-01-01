@@ -18,7 +18,7 @@ struct LayerU {
     gp0: vec4<f32>,         // level, contrast, scale, noise
     gp1: vec4<f32>,         // invert, seed, has generator, edge width
     gid: vec4<f32>,         // ID color, tolerance
-    gx: vec4<f32>,          // baked edge max distance, unused, tri-planar sharpness
+    gx: vec4<f32>,          // baked edge max distance, output resolution, tri-planar sharpness
     img: vec4<f32>,         // image tiling, rotation (degrees), offset x, offset y
     emis: vec4<f32>,        // fill emission (sRGB rgb), emission channel enable
     ns: vec4<f32>,          // normal image strength, normal channel enable, fill specular, specular channel enable
