@@ -585,7 +585,9 @@ fn gl_layer_mask(c: vec2<i32>) -> f32 {
 @fragment
 fn fs_layer_gl_core(in: FsOut) -> GlCoreOut {
     let c = vec2<i32>(in.pos.xy);
-    let dims = vec2<f32>(textureDimensions(pos_map));
+    // From the stack below, which is always the size of the render target:
+    // a parked texture set composites with a 1x1 position map.
+    let dims = vec2<f32>(textureDimensions(prev_color));
     let uv = in.pos.xy / dims;
     let outputs = u32(u.varc.w + 0.5);
 
@@ -722,7 +724,8 @@ fn fs_layer_gl_core(in: FsOut) -> GlCoreOut {
 @fragment
 fn fs_layer_gl_extra(in: FsOut) -> GlExtraOut {
     let c = vec2<i32>(in.pos.xy);
-    let dims = vec2<f32>(textureDimensions(pos_map));
+    // Not the position map, for the reason given in fs_layer_gl_core.
+    let dims = vec2<f32>(textureDimensions(prev_emission));
     let uv = in.pos.xy / dims;
     let outputs = u32(u.varc.w + 0.5);
 

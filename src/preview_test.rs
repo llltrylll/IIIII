@@ -586,6 +586,37 @@ fn triplanar_blend_sharpness_changes_the_fill() {
     assert!(changed > 100, "blend sharpness changed only {changed} bytes");
 }
 
+/// A parked texture set recomposites against 1x1 position maps when nothing in
+/// it needs them; the result must match the full-resolution composite.
+#[test]
+#[ignore]
+fn parked_sets_composite_uv_fills_like_active_ones() {
+    use crate::engine::FillParams;
+    use crate::undo::UndoStack;
+
+    let rs = render_state();
+    if std::env::var("WGPU_BACKEND").is_ok_and(|backend| backend.eq_ignore_ascii_case("gl")) {
+        assert_eq!(rs.adapter.get_info().backend, wgpu::Backend::Gl, "OpenGL run did not obtain a GL adapter");
+    }
+    let mesh = crate::mesh::Primitive::RoundedCube.build();
+    let gpu_mesh = GpuMesh::new(&rs.device, &mesh);
+    let mut engine = Engine::new(&rs, &gpu_mesh, (mesh.bounds_min, mesh.bounds_max), 128);
+    let mut undo = UndoStack::default();
+    let img = grain_fill_image(&mut engine);
+    let idx = engine.add_fill_layer(0, None, "UV".into(), FillParams::default(), &mut undo);
+    engine.set_fill_image(idx, 0, Some(img), &mut undo);
+    engine.composite();
+    let active = read_texture(&rs.device, &rs.queue, engine.final_tex(0));
+
+    engine.release_inactive_working_set();
+    assert!(engine.release_surface_maps());
+    engine.mark_dirty();
+    engine.composite();
+    let parked = read_texture(&rs.device, &rs.queue, engine.final_tex(0));
+    let differing = active.iter().zip(&parked).filter(|(a, b)| a.abs_diff(**b) > 2).count();
+    assert_eq!(differing, 0, "parked composite differs in {differing} of {} bytes", active.len());
+}
+
 /// Clipboard copies hold no thumbnail registration (dropping them would leak
 /// it); the pasted or duplicated layer gets one for its own texture.
 #[test]
