@@ -19,6 +19,8 @@ Até agora:
 - **Por corrigir, mais importante:** o trabalho recuperado depois de um travamento fica sem cópia
   em disco até 10 edições (F6).
 - **Por corrigir:** o autosave roda travando a janela a cada 10 edições (F7).
+- **Por corrigir, crítico:** ligar o "Ray traced preview" (F10) fecha o programa em OpenGL, o modo
+  padrão no Windows (F42).
 - **Por corrigir, crítico:** mudar o tamanho da textura faz o app fechar ou abrir outro projeto
   sem pedir para salvar (F24).
 - **Por corrigir, crítico:** "Import mesh" e "Swap preview mesh" (menu File) apagam camadas sem
@@ -28,7 +30,7 @@ Até agora:
   model" dá para pintar em partes escondidas (F28); pontos do Path não arrastam com 3D e 2D abertos
   (F29); preenchimento por polígono no 2D falha em outros texture sets (F30); Smear com simetria
   borra para o lado errado (F31).
-- **Anotado:** os demais (F3, F8 a F23, F32 a F41) estão abaixo.
+- **Anotado:** os demais (F3, F8 a F23, F32 a F41, F43 a F45) estão abaixo.
 
 ## Progress
 
@@ -37,7 +39,7 @@ Até agora:
 | A. Painting, layers, masks, compositing | `engine.rs`, `engine/thumbs.rs`, painting shaders, `brushes.rs` | 11k | done |
 | B. Saving, loading, undo, data safety | `undo.rs`, `app/project_io.rs`, `app/texture_sets.rs`, `spp/`, `library.rs` | 11k | done (`spp/jp2.rs` and the test fixture are not reachable from the app and were not read) |
 | C. UI shell, input, masks UI, selection | `app.rs`, `app/*` panels, `polyfill.rs`, `select.rs` | 11k | done |
-| D. Viewport, post, path tracer, textures | `viewport.rs`, `post.rs`, `raytrace.rs`, `gpu.rs`, `textures.rs` | 9k | pending |
+| D. Viewport, post, path tracer, textures | `viewport.rs`, `post.rs`, `raytrace.rs`, `gpu.rs`, `textures.rs` | 9k | in progress (left: viewport and path tracer shaders) |
 | E. Material graph and presets | `graph/`, `presets.rs`, graph and shader UI | 11k | pending |
 | F. Import, export, MCP, startup, other UI | `import.rs`, `mesh.rs`, `export.rs`, `mcp*.rs`, `main.rs` | 12k | pending |
 | G. Baking | `bake.rs`, `bake.wgsl`, `bvh.rs`, `bake_cache.rs`, `cage.rs` | 12k | pending |
@@ -263,6 +265,29 @@ Replacing the mesh during a bake drops the job without failing the waiting MCP r
 **Ctrl + RMB** changes size (horizontal) and hardness (vertical): it only changes hardness, with
 horizontal movement. The working gestures, **X + RMB** for size and **Z + RMB** for stroke opacity,
 are not listed.
+
+### F42 · critical · `confirmed` by GPU test · Ray traced preview crashes on OpenGL
+Turning on the ray traced preview (**F10**, or **View > Ray traced preview** in the top bar) panics:
+`create_view` asks for an `Rgba8UnormSrgb` view of the color texture (`raytrace.rs`,
+`RayTracer::render`). The OpenGL backend has no alternate view formats, so the engine creates its
+textures without that view. OpenGL is the default backend on Windows. Unsaved work is lost.
+By reading, the same panic happens on **every** backend with two or more texture sets: the copies
+in `update_copies` are created with `view_formats: &[]` and then viewed as sRGB.
+
+### F43 · low · `confirmed` by GPU test · Emission strength does not restart the ray traced preview
+`view.emission` is sent to the shader but is not part of the accumulation key, so moving
+**Preview > Emission** leaves the finished image as it was (or blends old and new samples).
+
+### F44 · low · `confirmed` by GPU test · Ray traced image does not come back after hiding everything
+`set_mesh` with nothing visible forgets `egui_id` but keeps the render target, and `ensure_target`
+only registers an image when it makes a new target. Hide every part, show them again: the tracer
+runs but the view stays rasterized until the viewport is resized.
+
+(F43 and F44 were tested with a local workaround for F42.)
+
+### F45 · low · `reported`, not timed · Visible bounds are recomputed on every 3D redraw
+`render_3d_internal` walks every shown triangle for the light bounds each time the camera moves,
+also with the key light off.
 
 ### Checked and not a bug
 - Painting with the brush does **not** reach hidden objects or sets in normal use: the stamp
