@@ -30,7 +30,7 @@ Até agora:
   model" dá para pintar em partes escondidas (F28); pontos do Path não arrastam com 3D e 2D abertos
   (F29); preenchimento por polígono no 2D falha em outros texture sets (F30); Smear com simetria
   borra para o lado errado (F31).
-- **Anotado:** os demais (F3, F8 a F23, F32 a F41, F43 a F45) estão abaixo.
+- **Anotado:** os demais (F3, F8 a F23, F32 a F41, F43 a F51) estão abaixo.
 
 ## Progress
 
@@ -39,7 +39,7 @@ Até agora:
 | A. Painting, layers, masks, compositing | `engine.rs`, `engine/thumbs.rs`, painting shaders, `brushes.rs` | 11k | done |
 | B. Saving, loading, undo, data safety | `undo.rs`, `app/project_io.rs`, `app/texture_sets.rs`, `spp/`, `library.rs` | 11k | done (`spp/jp2.rs` and the test fixture are not reachable from the app and were not read) |
 | C. UI shell, input, masks UI, selection | `app.rs`, `app/*` panels, `polyfill.rs`, `select.rs` | 11k | done |
-| D. Viewport, post, path tracer, textures | `viewport.rs`, `post.rs`, `raytrace.rs`, `gpu.rs`, `textures.rs` | 9k | in progress (left: viewport and path tracer shaders) |
+| D. Viewport, post, path tracer, textures | `viewport.rs`, `post.rs`, `raytrace.rs`, `gpu.rs`, `textures.rs` | 9k | done (GPU pipeline setup in `viewport.rs` only skimmed) |
 | E. Material graph and presets | `graph/`, `presets.rs`, graph and shader UI | 11k | pending |
 | F. Import, export, MCP, startup, other UI | `import.rs`, `mesh.rs`, `export.rs`, `mcp*.rs`, `main.rs` | 12k | pending |
 | G. Baking | `bake.rs`, `bake.wgsl`, `bvh.rs`, `bake_cache.rs`, `cage.rs` | 12k | pending |
@@ -288,6 +288,32 @@ runs but the view stays rasterized until the viewport is resized.
 ### F45 · low · `reported`, not timed · Visible bounds are recomputed on every 3D redraw
 `render_3d_internal` walks every shown triangle for the light bounds each time the camera moves,
 also with the key light off.
+
+### F46 · low · `reported` · See-through areas still cast solid shadows
+Neither shadow path looks at opacity. The raster shadow pass has no alpha test (`viewport.rs`,
+"key shadow" pipeline; `fs_shadow_gl` in `view.wgsl`), and the ray tracer's shadow rays stop at the
+first triangle whatever its alpha (`intersect(.., true)` in `pathtrace.wgsl`). A fully transparent
+cut-out still blocks the light behind it.
+
+### F47 · low · `reported` · Ray traced preview stays off while any point light is on
+`view_ui.rs` only runs the tracer when no point light is enabled. The menu box stays checked and
+nothing says why the view does not change. The code comment says it resumes "on release" of a
+light, which is not what the condition does.
+
+### F48 · low · `reported` · Ray traced preview ignores the "Transparent" background
+`background()` in `pathtrace.wgsl` handles the solid color and otherwise shows the environment.
+
+### F49 · low · `reported` · OpenGL: custom preview shaders get no key light shadow
+The packed `key_shadow` returns 1.0 for a custom shader (`view_shader_source`, deliberate: the
+texture slot holds world position). Nothing tells the user, and other backends do show the shadow.
+
+### F50 · low · `reported` · A very small HDRI crashes the app
+`EnvBaker::upload` always creates 6 radiance mips. An image under 32 pixels wide cannot have that
+many, so **Load HDRI file** with such a file fails GPU validation and panics. Not a normal file size.
+
+### F51 · low · `reported` · Channel views are a little brighter than the stored values
+`view.wgsl` shows a value `v` as `v * v` and lets the sRGB target encode it, which only approximates
+the curve: 0.50 appears as gray 137 instead of 128, 0.80 as 209 instead of 204.
 
 ### Checked and not a bug
 - Painting with the brush does **not** reach hidden objects or sets in normal use: the stamp
