@@ -1,6 +1,7 @@
 # Full code review (started 2026-12-31)
 
 Reviewer: Claude. Code reviewed: branch `claude/restore-shadow-bake` at `451bf0a`.
+F24 onwards: same branch at `5351597`.
 This file is updated as the review advances.
 
 ## Resumo (PT-BR)
@@ -18,7 +19,16 @@ Até agora:
 - **Por corrigir, mais importante:** o trabalho recuperado depois de um travamento fica sem cópia
   em disco até 10 edições (F6).
 - **Por corrigir:** o autosave roda travando a janela a cada 10 edições (F7).
-- **Anotado:** os demais (F3, F8 a F15) estão abaixo.
+- **Por corrigir, crítico:** mudar o tamanho da textura faz o app fechar ou abrir outro projeto
+  sem pedir para salvar (F24).
+- **Por corrigir, crítico:** "Import mesh" e "Swap preview mesh" (menu File) apagam camadas sem
+  perguntar (F25).
+- **Por corrigir, crítico:** Backspace enquanto arrasta um ponto do Path fecha o programa (F26).
+- **Por corrigir, importante:** Ctrl+Z num campo de texto desfaz a pintura (F27); depois de "Update
+  model" dá para pintar em partes escondidas (F28); pontos do Path não arrastam com 3D e 2D abertos
+  (F29); preenchimento por polígono no 2D falha em outros texture sets (F30); Smear com simetria
+  borra para o lado errado (F31).
+- **Anotado:** os demais (F3, F8 a F23, F32 a F40) estão abaixo.
 
 ## Progress
 
@@ -26,7 +36,7 @@ Até agora:
 |---|---|---|---|
 | A. Painting, layers, masks, compositing | `engine.rs`, `engine/thumbs.rs`, painting shaders, `brushes.rs` | 11k | done |
 | B. Saving, loading, undo, data safety | `undo.rs`, `app/project_io.rs`, `app/texture_sets.rs`, `spp/`, `library.rs` | 11k | done (`spp/jp2.rs` and the test fixture are not reachable from the app and were not read) |
-| C. UI shell, input, masks UI, selection | `app.rs`, `app/*` panels, `polyfill.rs`, `select.rs` | 11k | pending |
+| C. UI shell, input, masks UI, selection | `app.rs`, `app/*` panels, `polyfill.rs`, `select.rs` | 11k | in progress (left: `dock.rs`, `technical_ui.rs`, `tutorial.rs`, `shelf_previews.rs`, part of `vertex_id.rs`) |
 | D. Viewport, post, path tracer, textures | `viewport.rs`, `post.rs`, `raytrace.rs`, `gpu.rs`, `textures.rs` | 9k | pending |
 | E. Material graph and presets | `graph/`, `presets.rs`, graph and shader UI | 11k | pending |
 | F. Import, export, MCP, startup, other UI | `import.rs`, `mesh.rs`, `export.rs`, `mcp*.rs`, `main.rs` | 12k | pending |
@@ -162,6 +172,96 @@ closes (about 256 KB each; the catalogs hold thousands).
 "Channels" switches (Project panel) are stored per layer. Undoing an older layer action restores a
 layer with its old flags, so that layer writes the channel again although it shows as off.
 
+### F24 · critical · `confirmed` by GPU test · Changing the texture size makes the project look saved
+`Engine::set_resolution` ends with `undo.clear()`. `UndoStack::state_serial()` is then 0, which is
+also the saved serial of a freshly opened project, so `is_modified()` turns false. Open a project,
+add or paint something, change **Texture Set tab (upper right) > Size**, then New, Open or Exit:
+nothing asks to save, the work is discarded, and autosave writes no recovery copy. The test added a
+layer, resized 2048 to 1024 and started a new project with no dialog. `rebuild_sets` clears the
+history the same way. (On a never-saved new project F10 hides this.) Lowering the size also throws
+away detail and the history of every set, with no confirmation and no undo.
+
+### F25 · critical · `confirmed` by GPU test · "Import mesh" and "Swap preview mesh" delete layers silently
+**File > Import mesh (FBX, OBJ)…** and **File > Swap preview mesh (keep layers)** (top left) are not
+in the list of actions that ask for confirmation. `rebuild_sets` keeps only the texture sets it can
+match by name or position; the layers of the other sets are dropped and the undo history is cleared.
+Test: two sets with 3 layers each, swap to Rounded Cube: one set and 3 layers left, no dialog,
+nothing to undo. "Update model (keep work)" does refuse in this case; these two entries do not.
+
+### F26 · critical · `confirmed` by GPU test · Backspace while dragging a path point crashes
+Path tool, single view (3D only or 2D only): hold the last point with the mouse and press Backspace.
+`path_keys` removes the point while `path.drag` still holds its index, and the next frame panics
+(`path_tool.rs:213`, index out of bounds). Unsaved work is lost.
+
+### F27 · high · `confirmed` by GPU test · Ctrl+Z in a text field undoes the painting
+`shortcuts` consumes Ctrl+Z, Ctrl+Y and Ctrl+Shift+Z before the `egui_wants_keyboard_input` guard
+and before any widget runs. With a text field focused (layer name, search box, shader code), Ctrl+Z
+removed a layer instead of undoing the typing. By reading, same cause: **Ctrl+S** in the Shader
+Maker code editor (Shader Maker workspace, top of the window) saves the project, not the shader,
+although the editor's Save button advertises Ctrl+S.
+
+### F28 · high · `confirmed` by GPU test · "Update model" leaves hidden parts pickable and paintable
+`update_model` builds the full BVH and then restores the hidden objects and sets without calling
+`rebuild_visible_bvh()`. The parts stay invisible but rays still hit them. Test: hide an object,
+**File > Update model (keep work)…**, paint over it: 460,444 texels went to the hidden object and
+138,500 to the visible one. Without the update the hidden object got 0. Hiding and showing any part
+again rebuilds the BVH and works around it.
+
+### F29 · high · `confirmed` by GPU test · Path points cannot be dragged with 3D and 2D both open
+`view_input` calls `path_input` for both views every frame. The view without the pointer passes
+`cursor = None`, which sets `path.drag = None`. With the default side-by-side layout the dragged
+point never moves; in a single view it moves.
+
+### F30 · high · `confirmed` by GPU test · Polygon fill in the 2D view fails on later texture sets
+`pick_triangle` uses `Topology::pick_uv` over the triangles of **all** sets and returns the first
+hit, then `poly_fill` keeps only triangles of the active set. Where a later set's UVs overlap an
+earlier set's (the usual case), hover and click do nothing. Test with two materials: set 1 filled,
+set 2 did not. Box select in the 2D view may seed from the wrong set the same way.
+
+### F31 · high · `confirmed` by reading · Smear with symmetry smears the wrong way
+With UV or Screen projection (Screen is the default), `smear_mode` takes the last stamp of the
+batch, which is the mirrored one, and applies its offset to the whole batch. The side under the
+cursor smears in the mirrored direction.
+
+### F32 · medium · `reported`, not tested · Preferences offer unsupported texture sizes
+**Edit > Preferences > General > Resolution** offers 256 and 8192; the editor offers only 512 to
+4096. The value is used at startup, for new projects and for new sets. 8192 needs far more memory
+than the editor is designed for and may fail at every startup until the preference file is removed.
+
+### F33 · low · `confirmed` by reading · Shortcuts act behind the confirmation dialogs
+Delete, Ctrl+Z and others still change the document while "Save changes?" or "Recover unsaved
+work?" is open.
+
+### F34 · low · `confirmed` by reading · Point lights are not saved
+The project stores the environment and the directional light but not the point lights
+(Lighting panel). They are gone after a restart, and they carry over to the next project opened in
+the same session.
+
+### F35 · low · `confirmed` by reading · The HEX field in the color popup cannot be typed in
+`color_button` rebuilds the text from the color every frame and only accepts 6 digits, so any edit
+in progress is reverted. Only pasting over a full selection works.
+
+### F36 · low · `confirmed` by reading · Diagnostic report includes the full project path
+Ctrl+F1 / Ctrl+F2 reports write the full path, which usually contains the user's name. Worth
+knowing before attaching one to a public issue.
+
+### F37 · low · `confirmed` by reading · Diagnostic report prints literal `\n`
+Several strings use `\\n\` instead of `\n\`, so the file shows backslash-n and stray backslashes.
+
+### F38 · low · `reported` · Path points survive loading another mesh or project
+`self.path` is not cleared on load.
+
+### F39 · low · `reported` · A path can paint through to the front of the mesh
+Every point of the curve is projected to the screen, including points on the far side; the stamps
+then land on whatever faces the camera there.
+
+### F40 · low · `reported` · An MCP bake request can be left unanswered
+Replacing the mesh during a bake drops the job without failing the waiting MCP request.
+
+### Checked and not a bug
+- Painting with the brush does **not** reach hidden objects or sets in normal use: the stamp
+  triangles come from the visible BVH (GPU test: 0 texels on the hidden object). Only F28 breaks it.
+
 ## GPU tests on OpenGL (software renderer)
 
 The full `--ignored` suite was **not** completed on OpenGL (it stalled in a live bake preview test
@@ -174,6 +274,11 @@ and was stopped), so OpenGL results here are partial. Three failures were examin
   GPU tests that build the uniform by hand have the same mistake.
 - `layer_thumbnails` and `fill_variation_noise_cache_matches_inline_and_invalidates_on_change`:
   the F16 validation errors, in code the fixes did not touch.
+
+## UI probes (F24 to F30)
+
+Throwaway tests that drive the real app headless (egui_kittest, OpenGL on llvmpipe). Software
+evidence only, not run on the owner's machine. The tests are not committed.
 
 ## Automated pass
 
