@@ -28,7 +28,7 @@ Até agora:
   model" dá para pintar em partes escondidas (F28); pontos do Path não arrastam com 3D e 2D abertos
   (F29); preenchimento por polígono no 2D falha em outros texture sets (F30); Smear com simetria
   borra para o lado errado (F31).
-- **Anotado:** os demais (F3, F8 a F23, F32 a F40) estão abaixo.
+- **Anotado:** os demais (F3, F8 a F23, F32 a F41) estão abaixo.
 
 ## Progress
 
@@ -36,7 +36,7 @@ Até agora:
 |---|---|---|---|
 | A. Painting, layers, masks, compositing | `engine.rs`, `engine/thumbs.rs`, painting shaders, `brushes.rs` | 11k | done |
 | B. Saving, loading, undo, data safety | `undo.rs`, `app/project_io.rs`, `app/texture_sets.rs`, `spp/`, `library.rs` | 11k | done (`spp/jp2.rs` and the test fixture are not reachable from the app and were not read) |
-| C. UI shell, input, masks UI, selection | `app.rs`, `app/*` panels, `polyfill.rs`, `select.rs` | 11k | in progress (left: `dock.rs`, `technical_ui.rs`, `tutorial.rs`, `shelf_previews.rs`, part of `vertex_id.rs`) |
+| C. UI shell, input, masks UI, selection | `app.rs`, `app/*` panels, `polyfill.rs`, `select.rs` | 11k | done |
 | D. Viewport, post, path tracer, textures | `viewport.rs`, `post.rs`, `raytrace.rs`, `gpu.rs`, `textures.rs` | 9k | pending |
 | E. Material graph and presets | `graph/`, `presets.rs`, graph and shader UI | 11k | pending |
 | F. Import, export, MCP, startup, other UI | `import.rs`, `mesh.rs`, `export.rs`, `mcp*.rs`, `main.rs` | 12k | pending |
@@ -242,8 +242,8 @@ the same session.
 in progress is reverted. Only pasting over a full selection works.
 
 ### F36 · low · `confirmed` by reading · Diagnostic report includes the full project path
-Ctrl+F1 / Ctrl+F2 reports write the full path, which usually contains the user's name. Worth
-knowing before attaching one to a public issue.
+Ctrl+F1 / Ctrl+F2 reports and the technical panel's "Copy complete report" include the full path,
+which usually contains the user's name. Worth knowing before attaching one to a public issue.
 
 ### F37 · low · `confirmed` by reading · Diagnostic report prints literal `\n`
 Several strings use `\\n\` instead of `\n\`, so the file shows backslash-n and stray backslashes.
@@ -257,6 +257,12 @@ then land on whatever faces the camera there.
 
 ### F40 · low · `reported` · An MCP bake request can be left unanswered
 Replacing the mesh during a bake drops the job without failing the waiting MCP request.
+
+### F41 · low · `confirmed` by reading · The Controls help lists shortcuts that do not work
+**Help > Controls** (top bar) says **X** toggles X symmetry: no such binding exists. It says
+**Ctrl + RMB** changes size (horizontal) and hardness (vertical): it only changes hardness, with
+horizontal movement. The working gestures, **X + RMB** for size and **Z + RMB** for stroke opacity,
+are not listed.
 
 ### Checked and not a bug
 - Painting with the brush does **not** reach hidden objects or sets in normal use: the stamp
